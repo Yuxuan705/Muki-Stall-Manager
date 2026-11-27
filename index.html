@@ -2579,6 +2579,12 @@ class AppStore {
     this.manualDiscount = 0;
     this.notify('cart', this.cart);
   }
+
+  async updateSetting(key, value) {
+    await db.putItem('settings', { key, value });
+    this.settings[key] = value;
+    await this.refreshAll();
+  }
 }
 
 const store = new AppStore();
