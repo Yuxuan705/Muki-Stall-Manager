@@ -3262,7 +3262,7 @@ let isProcessingOrder = false;
 /**
  * Process a new sale from the POS cart
  */
-async function createOrder({ cartItems, paymentMethod = 'Cash', paymentNotes = '', promotion = null, customDiscount = 0 }) {
+async function createOrder({ cartItems, paymentMethod = 'Cash', paymentNotes = '', promotion = null, customDiscount = 0, packagingItems = [] }) {
   if (isProcessingOrder) {
     throw new Error('An order is already being processed. Please wait.');
   }
@@ -3329,12 +3329,25 @@ async function createOrder({ cartItems, paymentMethod = 'Cash', paymentNotes = '
     subtotal = round(subtotal);
     totalCogs = round(totalCogs);
 
+    // 1b. Calculate shipping/packaging direct fulfillment cost (if any)
+    const validPackaging = (packagingItems || [])
+      .filter(p => (Number(p.qty) || 0) > 0)
+      .map(p => ({
+        id: p.id || '',
+        name: p.name || 'Packaging',
+        qty: Number(p.qty) || 0,
+        unit_cost: round(Number(p.unit_cost) || 0),
+        subtotal: round((Number(p.qty) || 0) * (Number(p.unit_cost) || 0))
+      }));
+    const packagingCost = round(validPackaging.reduce((sum, p) => sum + p.subtotal, 0));
+    const totalOrderCost = round(totalCogs + packagingCost);
+
     // 2. Calculate discount & final payable amount
     const discount = round(customDiscount);
     const finalAmount = round(Math.max(0, subtotal - discount));
     
-    // Gross Profit = Actual revenue paid - Cost of goods sold
-    const grossProfit = round(finalAmount - totalCogs);
+    // Gross Profit = Actual revenue paid - (Product COGS + Packaging Cost)
+    const grossProfit = round(finalAmount - totalOrderCost);
 
     // 3. Deduct stock (component-based)
     await deductStockForOrder(itemsSnapshot, orderId, orderNumber);
@@ -3359,7 +3372,10 @@ async function createOrder({ cartItems, paymentMethod = 'Cash', paymentNotes = '
       subtotal,
       discount,
       final_amount: finalAmount,
-      total_cost: totalCogs,
+      product_cost: totalCogs,
+      packaging_items: validPackaging,
+      packaging_cost: packagingCost,
+      total_cost: totalOrderCost,
       gross_profit: grossProfit,
       payment_method: finalPaymentMethod,
       payment_channel: paymentMethod,
@@ -3570,7 +3586,8 @@ async function updateOrder(orderId, {
   });
 
   subtotal = round(subtotal);
-  totalCost = round(totalCost);
+  const existingPkgCost = round(Number(order.packaging_cost) || 0);
+  totalCost = round(totalCost + existingPkgCost);
 
   const appliedDiscount = round(Math.min(subtotal, Math.max(0, Number(discount ?? order.discount) || 0)));
   const finalAmount = round(Math.max(0, subtotal - appliedDiscount));
@@ -4720,6 +4737,74 @@ let selectedPaymentMethod = 'Cash';
 let otherPaymentNote = '';
 
 let posMobileTab = 'catalog'; // 'catalog' | 'cart'
+let showPackagingPanel = false;
+let posPackagingItems = null;
+
+function ensurePackagingItems() {
+  if (!posPackagingItems) {
+    const saved = Array.isArray(store.settings.packaging_presets) && store.settings.packaging_presets.length > 0
+      ? store.settings.packaging_presets
+      : [
+          { id: 'pkg_mailer_box', name: 'Mailer Box', unit_cost: 0.80 },
+          { id: 'pkg_bubble_bag', name: 'Bubble Mailer / Bag', unit_cost: 0.30 }
+        ];
+    posPackagingItems = saved.map(p => ({ ...p, qty: 0 }));
+  }
+  return posPackagingItems;
+}
+
+function togglePosPackagingPanel() {
+  ensurePackagingItems();
+  showPackagingPanel = !showPackagingPanel;
+}
+
+function updatePosPackagingQty(pkgId, delta) {
+  const list = ensurePackagingItems();
+  const item = list.find(p => p.id === pkgId);
+  if (item) {
+    item.qty = Math.max(0, (Number(item.qty) || 0) + delta);
+  }
+}
+
+async function updatePosPackagingCost(pkgId, newCost) {
+  const list = ensurePackagingItems();
+  const item = list.find(p => p.id === pkgId);
+  if (item) {
+    item.unit_cost = Math.max(0, round(parseFloat(newCost) || 0));
+    const presets = list.map(({ id, name, unit_cost }) => ({ id, name, unit_cost }));
+    await store.updateSetting('packaging_presets', presets);
+  }
+}
+
+async function addCustomPosPackaging(name, unitCost) {
+  const list = ensurePackagingItems();
+  const cleanName = (name || '').trim();
+  if (!cleanName) return;
+  const newItem = {
+    id: 'pkg_' + Date.now(),
+    name: cleanName,
+    unit_cost: Math.max(0, round(parseFloat(unitCost) || 0)),
+    qty: 1
+  };
+  list.push(newItem);
+  const presets = list.map(({ id, name: n, unit_cost }) => ({ id, name: n, unit_cost }));
+  await store.updateSetting('packaging_presets', presets);
+}
+
+function resetPosPackaging() {
+  if (posPackagingItems) {
+    posPackagingItems.forEach(p => { p.qty = 0; });
+  }
+  showPackagingPanel = false;
+}
+
+function getPosPackagingItems() {
+  return ensurePackagingItems().filter(p => (Number(p.qty) || 0) > 0);
+}
+
+function getPosPackagingTotalCost() {
+  return round(ensurePackagingItems().reduce((sum, p) => sum + ((Number(p.qty) || 0) * (Number(p.unit_cost) || 0)), 0));
+}
 
 function setPosMobileTab(tab) {
   posMobileTab = tab;
@@ -5106,7 +5191,60 @@ function renderPos() {
                 ${formatRM(finalTotal)}
               </span>
             </div>
+            ${(() => {
+              const pkgCost = getPosPackagingTotalCost();
+              return pkgCost > 0 ? `
+                <div style="display:flex;justify-content:space-between;font-size:0.75rem;color:var(--text-muted);margin-top:2px;">
+                  <span>Internal Packaging Cost (COGS)</span>
+                  <span class="num" style="font-weight:700;color:var(--color-brown);">${formatRM(pkgCost)}</span>
+                </div>
+              ` : '';
+            })()}
           </div>
+
+          <!-- Optional Shipping / Packaging Cost Selector -->
+          ${(() => {
+            const pkgList = ensurePackagingItems();
+            const pkgTotal = getPosPackagingTotalCost();
+            const totalPkgQty = pkgList.reduce((s, p) => s + (Number(p.qty) || 0), 0);
+            return `
+              <div style="margin-bottom:10px;border:1px solid var(--border-light);border-radius:var(--radius-sm);background:#ffffff;overflow:hidden;">
+                <button type="button" data-action="pos-toggle-packaging" style="width:100%;display:flex;justify-content:space-between;align-items:center;padding:7px 10px;background:var(--bg-secondary);border:none;cursor:pointer;font-size:0.78rem;font-weight:700;color:var(--color-brown-dark);">
+                  <span style="display:flex;align-items:center;gap:6px;">
+                    ${renderIcon('package', 14)}
+                    <span>Shipping / Packaging Used (Optional)</span>
+                  </span>
+                  <span style="font-size:0.74rem;color:var(--color-brown);">
+                    ${totalPkgQty > 0 ? `${totalPkgQty} used (${formatRM(pkgTotal)})` : '+ Add Box / Wrap'}
+                  </span>
+                </button>
+                ${showPackagingPanel ? `
+                  <div style="padding:8px 10px;display:flex;flex-direction:column;gap:6px;border-top:1px solid var(--border-light);">
+                    ${pkgList.map(pkg => `
+                      <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;font-size:0.78rem;">
+                        <div style="flex:1;min-width:0;font-weight:600;color:var(--text-main);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">
+                          ${pkg.name}
+                        </div>
+                        <div style="display:flex;align-items:center;gap:3px;">
+                          <span style="font-size:0.7rem;color:var(--text-muted);">RM</span>
+                          <input type="number" step="0.05" min="0" class="form-input number-input pos-pkg-cost-input" data-pkg-id="${pkg.id}" value="${Number(pkg.unit_cost || 0).toFixed(2)}" style="width:56px;height:24px;padding:1px 4px;font-size:0.75rem;">
+                        </div>
+                        <div style="display:flex;align-items:center;gap:4px;">
+                          <button type="button" class="btn btn-sm btn-secondary" data-action="pos-pkg-minus" data-pkg-id="${pkg.id}" style="width:24px;height:24px;padding:0;font-weight:700;">-</button>
+                          <span class="num" style="min-width:18px;text-align:center;font-weight:700;">${pkg.qty || 0}</span>
+                          <button type="button" class="btn btn-sm btn-secondary" data-action="pos-pkg-plus" data-pkg-id="${pkg.id}" style="width:24px;height:24px;padding:0;font-weight:700;">+</button>
+                        </div>
+                      </div>
+                    `).join('')}
+                    <div style="display:flex;justify-content:space-between;align-items:center;padding-top:4px;border-top:1px dashed var(--border-light);">
+                      <span style="font-size:0.7rem;color:var(--text-muted);">Added to Order COGS (not billed to buyer)</span>
+                      <button type="button" class="btn btn-sm btn-secondary" data-action="pos-add-custom-pkg" style="font-size:0.7rem;padding:2px 6px;">+ Custom</button>
+                    </div>
+                  </div>
+                ` : ''}
+              </div>
+            `;
+          })()}
 
           <!-- Payment Method Selector: Cash, DuitNow QR, TnG, Other -->
           <div style="margin-bottom:12px;">
@@ -7559,7 +7697,7 @@ function attachEventListeners() {
   // Clear cart
   const clearCartBtn = appRoot.querySelector('[data-action="pos-clear-cart"]');
   if (clearCartBtn) {
-    clearCartBtn.addEventListener('click', () => store.clearCart());
+    clearCartBtn.addEventListener('click', () => { resetPosPackaging(); store.clearCart(); });
   }
 
   // Toggle item as free gift (RM0)
@@ -7656,9 +7794,11 @@ function attachEventListeners() {
           paymentMethod: posState.paymentMethod,
           paymentNotes: posState.otherNote,
           promotion: currentPromo,
-          customDiscount: totalDiscount
+          customDiscount: totalDiscount,
+          packagingItems: getPosPackagingItems()
         });
 
+        resetPosPackaging();
         setPosMobileTab('catalog');
         showToast(`Order ${newOrder.order_number} completed successfully!`, 'success');
         openOrderReceiptModal(newOrder);
@@ -7668,6 +7808,42 @@ function attachEventListeners() {
       }
     });
   }
+
+  // POS Packaging & Mailer Box listeners
+  appRoot.querySelector('[data-action="pos-toggle-packaging"]')?.addEventListener('click', () => {
+    togglePosPackagingPanel();
+    renderApp();
+  });
+
+  appRoot.querySelectorAll('[data-action="pos-pkg-minus"]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      updatePosPackagingQty(btn.getAttribute('data-pkg-id'), -1);
+      renderApp();
+    });
+  });
+
+  appRoot.querySelectorAll('[data-action="pos-pkg-plus"]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      updatePosPackagingQty(btn.getAttribute('data-pkg-id'), 1);
+      renderApp();
+    });
+  });
+
+  appRoot.querySelectorAll('.pos-pkg-cost-input').forEach(inp => {
+    inp.addEventListener('change', async () => {
+      await updatePosPackagingCost(inp.getAttribute('data-pkg-id'), inp.value);
+      renderApp();
+    });
+  });
+
+  appRoot.querySelector('[data-action="pos-add-custom-pkg"]')?.addEventListener('click', async () => {
+    const pkgName = prompt('Packaging / Box Name (e.g. Large Mailer Box, Gift Wrap):');
+    if (!pkgName || !pkgName.trim()) return;
+    const pkgCostStr = prompt(`Unit Cost per piece for "${pkgName.trim()}" (RM):`, '0.50');
+    if (pkgCostStr === null) return;
+    await addCustomPosPackaging(pkgName.trim(), parseFloat(pkgCostStr) || 0);
+    renderApp();
+  });
 
   // On-the-fly cart item price modification
   appRoot.querySelectorAll('.cart-item-price-input').forEach(input => {
@@ -8588,6 +8764,25 @@ function openOrderReceiptModal(order) {
               Thank you for supporting Muki!
             </div>
           </div>
+          ${(Number(order.packaging_cost) || 0) > 0 ? `
+            <div style="margin-top:10px;background:var(--bg-secondary);border:1px solid var(--border-light);border-radius:var(--radius-sm);padding:10px 12px;font-size:0.78rem;">
+              <div style="font-weight:700;color:var(--color-brown);margin-bottom:4px;">Internal Cost Breakdown (Shipping / Packaging)</div>
+              ${(order.packaging_items || []).map(p => `
+                <div style="display:flex;justify-content:space-between;color:var(--text-muted);">
+                  <span>${p.name} &times; ${p.qty} (@ ${formatRM(p.unit_cost)})</span>
+                  <span class="num">${formatRM(p.subtotal)}</span>
+                </div>
+              `).join('')}
+              <div style="display:flex;justify-content:space-between;margin-top:4px;padding-top:4px;border-top:1px dashed var(--border-light);font-weight:700;color:var(--color-brown-dark);">
+                <span>Total Cost (Goods + Packaging)</span>
+                <span class="num">${formatRM(order.total_cost)}</span>
+              </div>
+              <div style="display:flex;justify-content:space-between;font-weight:700;color:var(--color-brown);">
+                <span>Net Gross Profit</span>
+                <span class="num">${formatRM(order.gross_profit)}</span>
+              </div>
+            </div>
+          ` : ''}
         </div>
         <div class="modal-footer" style="display:flex;justify-content:space-between;align-items:center;">
           <button type="button" class="btn btn-danger" id="modal-receipt-delete-btn" style="display:flex;align-items:center;gap:6px;" title="Delete this order and restore stock immediately">
