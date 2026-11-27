@@ -2875,7 +2875,8 @@ async function saveRecipe(parentProductId, components) {
       id: generateId('rec'),
       parent_product_id: parentProductId,
       component_product_id: comp.component_product_id,
-      quantity: Number(comp.quantity) || 1
+      quantity: Number(comp.quantity) || 1,
+      is_free_gift: Boolean(comp.is_free_gift)
     });
   }
 
@@ -4826,6 +4827,22 @@ function renderPos() {
                   <div style="font-weight:700;font-size:0.95rem;color:var(--color-brown-dark);line-height:1.25;margin-top:4px;">
                     ${prod.name}
                   </div>
+                  ${isBundle ? (() => {
+                    const recs = store.getProductRecipes(prod.id);
+                    if (!recs || recs.length === 0) return `<div style="font-size:0.68rem;color:var(--color-danger);margin-top:2px;">No items configured</div>`;
+                    const mainStr = recs.filter(r => !r.is_free_gift).map(r => {
+                      const c = store.products.find(x => x.id === r.component_product_id);
+                      return `${r.quantity}x ${c ? c.name : '?'}`;
+                    }).join(', ');
+                    const giftStr = recs.filter(r => r.is_free_gift).map(r => {
+                      const c = store.products.find(x => x.id === r.component_product_id);
+                      return `${r.quantity}x ${c ? c.name : '?'}`;
+                    }).join(', ');
+                    return `<div style="font-size:0.68rem;color:var(--text-muted);margin-top:3px;line-height:1.3;">
+                      ${mainStr ? `<div>${mainStr}</div>` : ''}
+                      ${giftStr ? `<div style="color:var(--color-brown);font-weight:600;">+ Free: ${giftStr}</div>` : ''}
+                    </div>`;
+                  })() : ''}
                 </div>
 
                 <div style="margin-top:12px;">
@@ -6232,7 +6249,8 @@ function renderStockTab(products) {
                   <td data-label="Recipe" class="td-full-width" style="font-size:0.82rem;color:var(--text-muted);">
                     ${recipes.length > 0 ? recipes.map(r => {
                       const comp = store.products.find(p => p.id === r.component_product_id);
-                      return `<div>• ${comp ? comp.name : 'Unknown'}: <strong>×${r.quantity}</strong></div>`;
+                      const giftBadge = r.is_free_gift ? `<span class="badge" style="background:var(--bg-secondary);color:var(--color-brown);border:1px solid var(--border-light);font-size:0.65rem;font-weight:700;padding:0px 4px;margin-left:4px;">FREE GIFT</span>` : '';
+                      return `<div>• ${comp ? comp.name : 'Unknown'}: <strong>×${r.quantity}</strong>${giftBadge}</div>`;
                     }).join('') : '<span style="color:var(--text-light);">Direct physical item</span>'}
                   </td>
                   <td data-label="Physical Stock" class="num" style="text-align:right;font-weight:600;font-size:0.95rem;">
@@ -6811,6 +6829,12 @@ function renderProductList(products) {
                         <span style="font-size:0.65rem;">▼</span>
                       </button>
                       <div class="actions-menu-popover" id="actions-menu-${p.id}" style="display:none;position:absolute;right:0;top:100%;margin-top:4px;background:#ffffff;border:1px solid var(--border-light);border-radius:var(--radius-sm);box-shadow:0 6px 18px rgba(0,0,0,0.12);z-index:99;min-width:170px;text-align:left;overflow:hidden;">
+                        ${isBundle ? `
+                          <button type="button" class="dropdown-item-btn" data-action="edit-recipe" data-product-id="${p.id}" style="width:100%;text-align:left;padding:8px 12px;background:none;border:none;cursor:pointer;font-size:0.82rem;font-weight:700;color:var(--color-brown);display:flex;align-items:center;gap:8px;">
+                            ${renderIcon('package', 14)}
+                            <span>Edit Bundle &amp; Gifts</span>
+                          </button>
+                        ` : ''}
                         <button type="button" class="dropdown-item-btn" data-action="quick-edit-cost" data-product-id="${p.id}" style="width:100%;text-align:left;padding:8px 12px;background:none;border:none;cursor:pointer;font-size:0.82rem;font-weight:600;color:var(--text-main);display:flex;align-items:center;gap:8px;">
                           ${renderIcon('expenses', 14)}
                           <span>Update Cost</span>
@@ -9139,6 +9163,17 @@ function openProductModal(prod = null) {
     ? JSON.parse(JSON.stringify(prod.cost_breakdown))
     : [];
 
+  const physicalItems = store.products.filter(p => !store.isBundleProduct(p.id) && p.id !== prod?.id);
+  const existingRecipes = prod ? store.getProductRecipes(prod.id) : [];
+  let bundleMainItems = existingRecipes.filter(r => !r.is_free_gift).map(r => ({
+    component_product_id: r.component_product_id,
+    quantity: Number(r.quantity) || 1
+  }));
+  let bundleGiftItems = existingRecipes.filter(r => r.is_free_gift).map(r => ({
+    component_product_id: r.component_product_id,
+    quantity: Number(r.quantity) || 1
+  }));
+
   const defaultDate = prod?.date || new Date().toISOString().split('T')[0];
 
   function renderProductModal() {
@@ -9331,6 +9366,56 @@ function openProductModal(prod = null) {
               </div>
             </div>
 
+            <!-- Bundle Contents & Free Gifts (Recipe) Group -->
+            <div id="prod-bundle-recipe-group" style="display:${prod?.is_bundle ? 'block' : 'none'};background:var(--bg-secondary);border:1px solid var(--border-light);border-left:4px solid var(--color-brown);border-radius:var(--radius-md);padding:12px;margin-bottom:14px;">
+              <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;flex-wrap:wrap;gap:6px;">
+                <div>
+                  <div style="font-size:0.82rem;font-weight:700;text-transform:uppercase;color:var(--color-brown);">
+                    Bundle Contents &amp; Free Gifts (Recipe)
+                  </div>
+                  <div style="font-size:0.74rem;color:var(--text-muted);margin-top:2px;">
+                    Choose what items &amp; free gifts are included. Inventory deducts automatically when sold.
+                  </div>
+                </div>
+                <div style="text-align:right;">
+                  <div style="font-size:0.75rem;color:var(--text-muted);">
+                    Est. Bundle Cost: <strong id="bundle-calc-cost-disp" style="color:var(--color-brown);font-family:var(--font-mono);">RM 0.00</strong>
+                  </div>
+                  <div style="font-size:0.72rem;color:var(--text-muted);">
+                    Available to Assemble: <strong id="bundle-calc-avail-disp" style="color:var(--color-brown-dark);">0 sets</strong>
+                  </div>
+                </div>
+              </div>
+
+              <!-- 1. Included Bundle Items -->
+              <div style="background:#ffffff;border:1px solid var(--border-light);border-radius:var(--radius-sm);padding:10px;margin-bottom:10px;">
+                <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+                  <span style="font-size:0.75rem;font-weight:700;color:var(--color-brown-dark);text-transform:uppercase;">
+                    1. Included Bundle Items
+                  </span>
+                  <button type="button" class="btn btn-sm btn-secondary" id="btn-add-bundle-main-item" style="font-size:0.72rem;padding:2px 8px;">
+                    ${renderIcon('plus', 12)}
+                    <span>+ Add Item</span>
+                  </button>
+                </div>
+                <div id="bundle-main-items-list" style="display:flex;flex-direction:column;gap:6px;"></div>
+              </div>
+
+              <!-- 2. Free Gifts Included -->
+              <div style="background:#ffffff;border:1px solid var(--border-light);border-radius:var(--radius-sm);padding:10px;">
+                <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+                  <span style="font-size:0.75rem;font-weight:700;color:var(--color-brown);text-transform:uppercase;">
+                    2. Free Gifts Included (Complimentary)
+                  </span>
+                  <button type="button" class="btn btn-sm btn-secondary" id="btn-add-bundle-gift-item" style="font-size:0.72rem;padding:2px 8px;">
+                    ${renderIcon('plus', 12)}
+                    <span>+ Add Free Gift</span>
+                  </button>
+                </div>
+                <div id="bundle-gift-items-list" style="display:flex;flex-direction:column;gap:6px;"></div>
+              </div>
+            </div>
+
             <div class="form-group">
               <label class="form-label">Description / Notes (Optional)</label>
               <textarea id="prod-desc-input" class="form-textarea" rows="2" placeholder="Optional notes or details">${prod?.description || ''}</textarea>
@@ -9373,10 +9458,152 @@ function openProductModal(prod = null) {
       });
     }
 
+    function buildBundleRowHtml(item, isGift) {
+      return `
+        <div class="bundle-recipe-row" data-is-gift="${isGift ? 'true' : 'false'}" style="display:flex;gap:8px;align-items:center;">
+          <select class="form-select brec-prod-select" style="flex:1;height:30px;font-size:0.82rem;padding:2px 8px;">
+            ${physicalItems.length === 0
+              ? '<option value="">No physical items available</option>'
+              : physicalItems.map(p => `<option value="${p.id}" ${p.id === item.component_product_id ? 'selected' : ''}>${p.name} (Stock: ${p.stock || 0} | Cost: RM ${Number(p.cost || 0).toFixed(2)})</option>`).join('')
+            }
+          </select>
+          <span style="font-size:0.75rem;color:var(--text-muted);font-weight:600;">Qty</span>
+          <input type="number" class="form-input brec-qty-input number-input" min="1" step="1" value="${item.quantity || 1}" style="width:65px;height:30px;font-size:0.82rem;padding:2px 6px;">
+          <button type="button" class="btn btn-sm btn-secondary brec-remove-btn" style="color:var(--text-muted);height:30px;padding:2px 6px;" title="Remove">${renderIcon('trash', 13)}</button>
+        </div>
+      `;
+    }
+
+    function recalcBundleTotals(syncCostInput = false) {
+      const mainList = document.getElementById('bundle-main-items-list');
+      const giftList = document.getElementById('bundle-gift-items-list');
+      if (!mainList || !giftList) return;
+
+      let totalCost = 0;
+      let minSets = Infinity;
+      let hasAny = false;
+
+      [...mainList.querySelectorAll('.bundle-recipe-row'), ...giftList.querySelectorAll('.bundle-recipe-row')].forEach(row => {
+        const compId = row.querySelector('.brec-prod-select')?.value;
+        const qty = Math.max(1, parseInt(row.querySelector('.brec-qty-input')?.value, 10) || 1);
+        const comp = physicalItems.find(p => p.id === compId);
+        if (comp) {
+          hasAny = true;
+          const uCost = store.getComputedCost(comp.id, qty);
+          totalCost += uCost * qty;
+          const possible = Math.floor(Math.max(0, Number(comp.stock) || 0) / qty);
+          if (possible < minSets) minSets = possible;
+        }
+      });
+
+      const costDisp = document.getElementById('bundle-calc-cost-disp');
+      const availDisp = document.getElementById('bundle-calc-avail-disp');
+      if (costDisp) costDisp.textContent = formatRM(totalCost);
+      if (availDisp) availDisp.textContent = `${hasAny && minSets !== Infinity ? minSets : 0} sets`;
+
+      if (syncCostInput && document.getElementById('prod-bundle-select')?.value === 'true') {
+        const costInput = document.getElementById('prod-cost-input');
+        if (costInput) costInput.value = totalCost.toFixed(2);
+      }
+    }
+
+    function renderBundleLists() {
+      const mainList = document.getElementById('bundle-main-items-list');
+      const giftList = document.getElementById('bundle-gift-items-list');
+      if (!mainList || !giftList) return;
+
+      if (bundleMainItems.length === 0) {
+        mainList.innerHTML = '<div class="brec-empty-msg" style="font-size:0.75rem;color:var(--text-muted);font-style:italic;padding:2px 0;">No main items added yet. Click "+ Add Item" to choose products.</div>';
+      } else {
+        mainList.innerHTML = bundleMainItems.map(item => buildBundleRowHtml(item, false)).join('');
+      }
+
+      if (bundleGiftItems.length === 0) {
+        giftList.innerHTML = '<div class="brec-empty-msg" style="font-size:0.75rem;color:var(--text-muted);font-style:italic;padding:2px 0;">No free gifts added (optional). Click "+ Add Free Gift" to include complimentary items.</div>';
+      } else {
+        giftList.innerHTML = bundleGiftItems.map(item => buildBundleRowHtml(item, true)).join('');
+      }
+
+      recalcBundleTotals(false);
+    }
+
+    function syncBundleStateFromDom() {
+      const mainList = document.getElementById('bundle-main-items-list');
+      const giftList = document.getElementById('bundle-gift-items-list');
+      if (mainList) {
+        bundleMainItems = Array.from(mainList.querySelectorAll('.bundle-recipe-row')).map(row => ({
+          component_product_id: row.querySelector('.brec-prod-select')?.value || '',
+          quantity: Math.max(1, parseInt(row.querySelector('.brec-qty-input')?.value, 10) || 1)
+        })).filter(x => x.component_product_id);
+      }
+      if (giftList) {
+        bundleGiftItems = Array.from(giftList.querySelectorAll('.bundle-recipe-row')).map(row => ({
+          component_product_id: row.querySelector('.brec-prod-select')?.value || '',
+          quantity: Math.max(1, parseInt(row.querySelector('.brec-qty-input')?.value, 10) || 1)
+        })).filter(x => x.component_product_id);
+      }
+    }
+
+    renderBundleLists();
+
+    document.getElementById('btn-add-bundle-main-item')?.addEventListener('click', () => {
+      if (physicalItems.length === 0) {
+        alert('Please add physical products first before creating a bundle.');
+        return;
+      }
+      syncBundleStateFromDom();
+      bundleMainItems.push({ component_product_id: physicalItems[0].id, quantity: 1 });
+      renderBundleLists();
+      recalcBundleTotals(true);
+    });
+
+    document.getElementById('btn-add-bundle-gift-item')?.addEventListener('click', () => {
+      if (physicalItems.length === 0) {
+        alert('Please add physical products first before adding free gifts.');
+        return;
+      }
+      syncBundleStateFromDom();
+      bundleGiftItems.push({ component_product_id: physicalItems[0].id, quantity: 1 });
+      renderBundleLists();
+      recalcBundleTotals(true);
+    });
+
+    const bundleRecipeGroup = document.getElementById('prod-bundle-recipe-group');
+    if (bundleRecipeGroup) {
+      bundleRecipeGroup.addEventListener('click', (e) => {
+        const delBtn = e.target.closest('.brec-remove-btn');
+        if (delBtn) {
+          delBtn.closest('.bundle-recipe-row')?.remove();
+          syncBundleStateFromDom();
+          renderBundleLists();
+          recalcBundleTotals(true);
+        }
+      });
+      bundleRecipeGroup.addEventListener('change', (e) => {
+        if (e.target.classList.contains('brec-prod-select') || e.target.classList.contains('brec-qty-input')) {
+          syncBundleStateFromDom();
+          recalcBundleTotals(true);
+        }
+      });
+      bundleRecipeGroup.addEventListener('input', (e) => {
+        if (e.target.classList.contains('brec-qty-input')) {
+          syncBundleStateFromDom();
+          recalcBundleTotals(true);
+        }
+      });
+    }
+
     const bundleSelect = document.getElementById('prod-bundle-select');
     bundleSelect.addEventListener('change', (e) => {
+      const isB = e.target.value === 'true';
       const stockGrp = document.getElementById('prod-stock-group');
-      if (stockGrp) stockGrp.style.display = e.target.value === 'true' ? 'none' : 'block';
+      if (stockGrp) stockGrp.style.display = isB ? 'none' : 'grid';
+      if (bundleRecipeGroup) bundleRecipeGroup.style.display = isB ? 'block' : 'none';
+      if (isB && bundleMainItems.length === 0 && physicalItems.length > 0) {
+        bundleMainItems.push({ component_product_id: physicalItems[0].id, quantity: 1 });
+        renderBundleLists();
+        recalcBundleTotals(true);
+      }
     });
 
     // Helper: recalculate breakdown components in Add Product Modal
@@ -9558,6 +9785,18 @@ function openProductModal(prod = null) {
       }
 
       await db.putItem('products', productRecord);
+
+      // Save or clear bundle recipes
+      if (isBundle) {
+        syncBundleStateFromDom();
+        const combinedRecipes = [
+          ...bundleMainItems.map(i => ({ component_product_id: i.component_product_id, quantity: i.quantity, is_free_gift: false })),
+          ...bundleGiftItems.map(i => ({ component_product_id: i.component_product_id, quantity: i.quantity, is_free_gift: true }))
+        ];
+        await saveRecipe(productRecord.id, combinedRecipes);
+      } else if (prod?.is_bundle) {
+        await saveRecipe(productRecord.id, []);
+      }
 
       // If new product and has cost or breakdown, log initial cost history entry
       if (!prod && (cost > 0 || validBreakdown.length > 0)) {
@@ -10590,40 +10829,74 @@ function openEditRecipeModal(bundleProductId) {
   const existingRecipes = store.getProductRecipes(bundleProductId);
   const physicalItems = store.products.filter(p => !store.isBundleProduct(p.id));
 
+  let mainRows = existingRecipes.filter(r => !r.is_free_gift).map(r => ({
+    component_product_id: r.component_product_id,
+    quantity: Number(r.quantity) || 1
+  }));
+  let giftRows = existingRecipes.filter(r => r.is_free_gift).map(r => ({
+    component_product_id: r.component_product_id,
+    quantity: Number(r.quantity) || 1
+  }));
+
+  function buildRow(item) {
+    return `
+      <div class="recipe-row" style="display:flex;gap:8px;align-items:center;">
+        <select class="form-select recipe-prod-select" style="flex:1;">
+          ${physicalItems.map(p => `
+            <option value="${p.id}" ${p.id === item.component_product_id ? 'selected' : ''}>${p.name} (Stock: ${p.stock || 0} | RM ${Number(p.cost || 0).toFixed(2)})</option>
+          `).join('')}
+        </select>
+        <input type="number" class="form-input recipe-qty-input number-input" min="1" value="${item.quantity || 1}" style="width:70px;">
+        <button type="button" class="btn btn-sm btn-secondary btn-remove-row" style="color:var(--text-muted);">${renderIcon('trash', 14)}</button>
+      </div>
+    `;
+  }
+
   container.innerHTML = `
     <div class="modal-overlay">
-      <div class="modal-card" style="max-width:500px;">
+      <div class="modal-card" style="max-width:580px;width:95%;max-height:88vh;display:flex;flex-direction:column;">
         <div class="modal-header">
-          <div class="modal-title">Edit Bundle Recipe: ${bundle?.name}</div>
+          <div class="modal-title">Edit Bundle &amp; Free Gifts: ${bundle?.name}</div>
           <button type="button" class="btn btn-sm btn-secondary" id="modal-close-btn">${renderIcon('x', 16)}</button>
         </div>
-        <div class="modal-body">
-          <p style="font-size:0.85rem;color:var(--text-muted);margin-bottom:14px;">
-            Specify the component products and quantities deducted whenever 1x <strong>${bundle?.name}</strong> is sold.
+        <div class="modal-body" style="overflow-y:auto;">
+          <p style="font-size:0.84rem;color:var(--text-muted);margin-bottom:14px;">
+            Specify the included items and complimentary free gifts deducted whenever 1x <strong>${bundle?.name}</strong> is sold.
           </p>
 
-          <div id="recipe-rows-container" style="display:flex;flex-direction:column;gap:10px;">
-            ${existingRecipes.map((r, idx) => `
-              <div class="recipe-row" style="display:flex;gap:8px;align-items:center;">
-                <select class="form-select recipe-prod-select" style="flex:1;">
-                  ${physicalItems.map(p => `
-                    <option value="${p.id}" ${p.id === r.component_product_id ? 'selected' : ''}>${p.name}</option>
-                  `).join('')}
-                </select>
-                <input type="number" class="form-input recipe-qty-input number-input" min="1" value="${r.quantity}" style="width:75px;">
-                <button type="button" class="btn btn-sm btn-secondary btn-remove-row" style="color:var(--text-muted);">${renderIcon('trash', 14)}</button>
-              </div>
-            `).join('')}
+          <!-- Live Summary -->
+          <div style="background:var(--bg-secondary);border:1px solid var(--border-light);border-radius:var(--radius-sm);padding:10px 12px;margin-bottom:14px;display:flex;justify-content:space-between;align-items:center;">
+            <span style="font-size:0.8rem;color:var(--text-muted);">Est. Bundle Cost: <strong id="er-cost-disp" style="color:var(--color-brown);font-family:var(--font-mono);">RM 0.00</strong></span>
+            <span style="font-size:0.8rem;color:var(--text-muted);">Available: <strong id="er-avail-disp" style="color:var(--color-brown-dark);">0 sets</strong></span>
           </div>
 
-          <button type="button" class="btn btn-sm btn-secondary" id="add-recipe-row-btn" style="margin-top:12px;">
-            ${renderIcon('plus', 14)}
-            <span>Add Component</span>
-          </button>
+          <!-- 1. Included Bundle Items -->
+          <div style="background:#ffffff;border:1px solid var(--border-light);border-radius:var(--radius-sm);padding:12px;margin-bottom:12px;">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+              <span style="font-size:0.78rem;font-weight:700;color:var(--color-brown-dark);text-transform:uppercase;">1. Included Bundle Items</span>
+              <button type="button" class="btn btn-sm btn-secondary" id="add-main-recipe-btn" style="font-size:0.75rem;padding:2px 8px;">
+                ${renderIcon('plus', 12)}
+                <span>+ Add Item</span>
+              </button>
+            </div>
+            <div id="recipe-main-container" style="display:flex;flex-direction:column;gap:8px;"></div>
+          </div>
+
+          <!-- 2. Free Gifts Included -->
+          <div style="background:#ffffff;border:1px solid var(--border-light);border-radius:var(--radius-sm);padding:12px;">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+              <span style="font-size:0.78rem;font-weight:700;color:var(--color-brown);text-transform:uppercase;">2. Free Gifts Included (Complimentary)</span>
+              <button type="button" class="btn btn-sm btn-secondary" id="add-gift-recipe-btn" style="font-size:0.75rem;padding:2px 8px;">
+                ${renderIcon('plus', 12)}
+                <span>+ Add Free Gift</span>
+              </button>
+            </div>
+            <div id="recipe-gift-container" style="display:flex;flex-direction:column;gap:8px;"></div>
+          </div>
         </div>
         <div class="modal-footer">
           <button type="button" class="btn btn-secondary" id="modal-recipe-abort-btn">Cancel</button>
-          <button type="button" class="btn btn-primary" id="modal-recipe-save-btn">Save Recipe</button>
+          <button type="button" class="btn btn-primary" id="modal-recipe-save-btn">Save Bundle &amp; Gifts</button>
         </div>
       </div>
     </div>
@@ -10632,40 +10905,94 @@ function openEditRecipeModal(bundleProductId) {
   document.getElementById('modal-close-btn').addEventListener('click', closeModal);
   document.getElementById('modal-recipe-abort-btn').addEventListener('click', closeModal);
 
-  const rowsContainer = document.getElementById('recipe-rows-container');
-  
-  // Attach row removers
-  rowsContainer.addEventListener('click', (e) => {
-    if (e.target.closest('.btn-remove-row')) {
-      e.target.closest('.recipe-row').remove();
-    }
+  const mainContainer = document.getElementById('recipe-main-container');
+  const giftContainer = document.getElementById('recipe-gift-container');
+
+  function updateSummary() {
+    let cost = 0;
+    let minSets = Infinity;
+    let hasAny = false;
+    [...mainContainer.querySelectorAll('.recipe-row'), ...giftContainer.querySelectorAll('.recipe-row')].forEach(row => {
+      const compId = row.querySelector('.recipe-prod-select')?.value;
+      const qty = Math.max(1, parseInt(row.querySelector('.recipe-qty-input')?.value, 10) || 1);
+      const comp = physicalItems.find(p => p.id === compId);
+      if (comp) {
+        hasAny = true;
+        cost += store.getComputedCost(comp.id, qty) * qty;
+        const possible = Math.floor(Math.max(0, Number(comp.stock) || 0) / qty);
+        if (possible < minSets) minSets = possible;
+      }
+    });
+    document.getElementById('er-cost-disp').textContent = formatRM(cost);
+    document.getElementById('er-avail-disp').textContent = `${hasAny && minSets !== Infinity ? minSets : 0} sets`;
+  }
+
+  function renderLists() {
+    mainContainer.innerHTML = mainRows.length === 0
+      ? '<div style="font-size:0.75rem;color:var(--text-muted);font-style:italic;">No main items added yet.</div>'
+      : mainRows.map(buildRow).join('');
+    giftContainer.innerHTML = giftRows.length === 0
+      ? '<div style="font-size:0.75rem;color:var(--text-muted);font-style:italic;">No free gifts added (optional).</div>'
+      : giftRows.map(buildRow).join('');
+    updateSummary();
+  }
+
+  function syncFromDom() {
+    mainRows = Array.from(mainContainer.querySelectorAll('.recipe-row')).map(row => ({
+      component_product_id: row.querySelector('.recipe-prod-select').value,
+      quantity: Math.max(1, parseInt(row.querySelector('.recipe-qty-input').value, 10) || 1)
+    }));
+    giftRows = Array.from(giftContainer.querySelectorAll('.recipe-row')).map(row => ({
+      component_product_id: row.querySelector('.recipe-prod-select').value,
+      quantity: Math.max(1, parseInt(row.querySelector('.recipe-qty-input').value, 10) || 1)
+    }));
+  }
+
+  renderLists();
+
+  [mainContainer, giftContainer].forEach(c => {
+    c.addEventListener('click', (e) => {
+      if (e.target.closest('.btn-remove-row')) {
+        e.target.closest('.recipe-row').remove();
+        syncFromDom();
+        renderLists();
+      }
+    });
+    c.addEventListener('change', () => { syncFromDom(); updateSummary(); });
+    c.addEventListener('input', () => { syncFromDom(); updateSummary(); });
   });
 
-  document.getElementById('add-recipe-row-btn').addEventListener('click', () => {
-    const row = document.createElement('div');
-    row.className = 'recipe-row';
-    row.style.cssText = 'display:flex;gap:8px;align-items:center;';
-    row.innerHTML = `
-      <select class="form-select recipe-prod-select" style="flex:1;">
-        ${physicalItems.map(p => `<option value="${p.id}">${p.name}</option>`).join('')}
-      </select>
-      <input type="number" class="form-input recipe-qty-input number-input" min="1" value="1" style="width:75px;">
-      <button type="button" class="btn btn-sm btn-secondary btn-remove-row" style="color:var(--text-muted);">${renderIcon('trash', 14)}</button>
-    `;
-    rowsContainer.appendChild(row);
+  document.getElementById('add-main-recipe-btn').addEventListener('click', () => {
+    if (physicalItems.length === 0) return;
+    syncFromDom();
+    mainRows.push({ component_product_id: physicalItems[0].id, quantity: 1 });
+    renderLists();
+  });
+
+  document.getElementById('add-gift-recipe-btn').addEventListener('click', () => {
+    if (physicalItems.length === 0) return;
+    syncFromDom();
+    giftRows.push({ component_product_id: physicalItems[0].id, quantity: 1 });
+    renderLists();
   });
 
   document.getElementById('modal-recipe-save-btn').addEventListener('click', async () => {
-    const components = [];
-    rowsContainer.querySelectorAll('.recipe-row').forEach(row => {
-      const compId = row.querySelector('.recipe-prod-select').value;
-      const qty = parseInt(row.querySelector('.recipe-qty-input').value, 10) || 1;
-      if (compId) components.push({ component_product_id: compId, quantity: qty });
-    });
+    syncFromDom();
+    const components = [
+      ...mainRows.filter(r => r.component_product_id).map(r => ({ ...r, is_free_gift: false })),
+      ...giftRows.filter(r => r.component_product_id).map(r => ({ ...r, is_free_gift: true }))
+    ];
 
     await saveRecipe(bundleProductId, components);
-    showToast('Bundle recipe updated!', 'success');
+    if (bundle) {
+      const newCost = store.getComputedCost(bundleProductId);
+      bundle.cost = newCost;
+      await db.putItem('products', bundle);
+      await store.refreshAll();
+    }
+    showToast('Bundle items & free gifts updated!', 'success');
     closeModal();
+    renderApp();
   });
 }
 
