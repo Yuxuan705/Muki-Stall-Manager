@@ -682,6 +682,8 @@ h1.page-title {
 .pos-product-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+  grid-auto-rows: max-content;
+  align-content: start;
   gap: 14px;
   overflow-y: auto;
   padding: 4px 2px 20px 2px;
@@ -700,6 +702,8 @@ h1.page-title {
   transition: transform 0.08s ease, border-color 0.15s ease, box-shadow 0.15s ease;
   user-select: none;
   min-height: 130px;
+  height: 100%;
+  box-sizing: border-box;
   position: relative;
 }
 
@@ -880,6 +884,8 @@ h1.page-title {
 
   .pos-product-grid {
     grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)) !important;
+    grid-auto-rows: max-content !important;
+    align-content: start !important;
     gap: 10px !important;
     padding: 2px 2px 14px 2px !important;
   }
@@ -3147,7 +3153,6 @@ async function incrementPromotionUsage(promoId) {
  * Create or update a promotion
  */
 async function savePromotion(promoData) {
-  const isNew = !promoData.id;
   const promo = {
     id: promoData.id || generateId('promo'),
     name: promoData.name.trim(),
@@ -3155,8 +3160,13 @@ async function savePromotion(promoData) {
     type: promoData.type || 'bundle_price',
     price: Number(promoData.price) || 0,
     value: Number(promoData.value) || 0,
+    min_spend: Number(promoData.min_spend) || 0,
+    discount_type: promoData.discount_type || 'fixed',
+    gift_product_id: promoData.gift_product_id || '',
+    gift_quantity: Number(promoData.gift_quantity) || 1,
     is_active: promoData.is_active !== false,
     bundle_recipe: promoData.bundle_recipe || [],
+    linked_product_id: promoData.linked_product_id || '',
     start_date: promoData.start_date || '',
     end_date: promoData.end_date || '',
     usage_count: Number(promoData.usage_count) || 0,
@@ -3166,6 +3176,58 @@ async function savePromotion(promoData) {
   await db.putItem('promotions', promo);
   await store.refreshAll();
   return promo;
+}
+
+/**
+ * Sync a Bundle product & its recipe from Product & Cost into Promotions
+ */
+async function syncBundleToPromotion(productRecord, recipes = []) {
+  if (!productRecord || !productRecord.id) return null;
+  const syncId = 'promo_sync_' + productRecord.id;
+  const existing = (await db.getById('promotions', syncId))
+    || (store.promotions || []).find(p => p.linked_product_id === productRecord.id);
+
+  const mappedRecipe = (recipes || []).map(r => ({
+    product_id: r.component_product_id,
+    quantity: Number(r.quantity) || 1,
+    is_free_gift: Boolean(r.is_free_gift)
+  }));
+
+  const promoData = {
+    ...(existing || {}),
+    id: existing ? existing.id : syncId,
+    linked_product_id: productRecord.id,
+    name: productRecord.name,
+    description: productRecord.description || 'Bundle package deal',
+    type: 'bundle_price',
+    price: Number(productRecord.selling_price) || 0,
+    value: 0,
+    is_active: productRecord.is_active !== false,
+    bundle_recipe: mappedRecipe,
+    start_date: existing?.start_date || '',
+    end_date: existing?.end_date || '',
+    usage_count: existing ? (Number(existing.usage_count) || 0) : 0,
+    created_at: existing?.created_at || new Date().toISOString()
+  };
+
+  await db.putItem('promotions', promoData);
+  await store.refreshAll();
+  return promoData;
+}
+
+/**
+ * Remove auto-synced bundle promotion when bundle product is deleted or converted to single item
+ */
+async function removeSyncedBundlePromotion(productId) {
+  if (!productId) return;
+  const syncId = 'promo_sync_' + productId;
+  const allPromos = await db.getAll('promotions');
+  for (const p of allPromos) {
+    if (p.id === syncId || p.linked_product_id === productId) {
+      await db.deleteItem('promotions', p.id);
+    }
+  }
+  await store.refreshAll();
 }
 
 /**
@@ -5132,7 +5194,11 @@ function renderPromotions() {
           <h1 class="page-title">Bundle Promotions</h1>
           <div class="page-subtitle">Configure market stall package deals, discounts, and track usage</div>
         </div>
-        <div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <button type="button" class="btn btn-secondary" data-action="sync-bundles-to-promos" title="Pull all bundles from Product & Cost into Promotions">
+            ${renderIcon('refresh', 16)}
+            <span>Sync Bundles from Products</span>
+          </button>
           <button type="button" class="btn btn-primary" data-action="open-create-promo-modal">
             ${renderIcon('plus', 16)}
             <span>Create New Promotion</span>
@@ -5212,9 +5278,10 @@ function renderPromotions() {
                       <div style="display:flex;flex-direction:column;gap:4px;">
                         ${promo.bundle_recipe.map(item => {
                           const prod = store.products.find(p => p.id === item.product_id);
+                          const giftTag = item.is_free_gift ? `<span class="badge" style="background:#ffffff;color:var(--color-brown);border:1px solid var(--border-light);font-size:0.65rem;font-weight:700;padding:0px 4px;margin-left:4px;">FREE GIFT</span>` : '';
                           return `
                             <div style="display:flex;justify-content:space-between;font-size:0.85rem;">
-                              <span>• ${prod ? prod.name : 'Item'}</span>
+                              <span>• ${prod ? prod.name : 'Item'}${giftTag}</span>
                               <span style="font-family:var(--font-mono);font-weight:600;">× ${item.quantity}</span>
                             </div>
                           `;
@@ -7811,6 +7878,7 @@ function attachEventListeners() {
     }
 
     await db.deleteItem('products', productId);
+    await removeSyncedBundlePromotion(productId);
     await store.refreshAll();
     showToast(`Product "${prod.name}" permanently deleted.`, 'info');
     renderApp();
@@ -8025,6 +8093,19 @@ function attachEventListeners() {
   const createPromoBtn = appRoot.querySelector('[data-action="open-create-promo-modal"]');
   if (createPromoBtn) {
     createPromoBtn.addEventListener('click', () => openPromotionModal());
+  }
+
+  const syncBundlesBtn = appRoot.querySelector('[data-action="sync-bundles-to-promos"]');
+  if (syncBundlesBtn) {
+    syncBundlesBtn.addEventListener('click', async () => {
+      const bundleProds = store.products.filter(p => store.isBundleProduct(p.id));
+      for (const bp of bundleProds) {
+        const recs = store.getProductRecipes(bp.id);
+        await syncBundleToPromotion(bp, recs);
+      }
+      showToast(`Synced ${bundleProds.length} bundle(s) from Product & Cost!`, 'success');
+      renderApp();
+    });
   }
 
   appRoot.querySelectorAll('[data-action="toggle-promo-active"]').forEach(btn => {
@@ -9424,7 +9505,7 @@ function openProductModal(prod = null) {
           <div class="modal-footer" style="display:flex;justify-content:space-between;align-items:center;">
             ${isEdit ? `
               <button type="button" class="btn btn-secondary" style="color:var(--color-danger);" id="modal-prod-delete-btn">
-                Delete Product
+                ${prod?.is_bundle ? 'Delete Bundle' : 'Delete Product'}
               </button>
             ` : '<div></div>'}
             <div style="display:flex;gap:8px;">
@@ -9450,6 +9531,7 @@ function openProductModal(prod = null) {
             await db.deleteItem('recipes', r.id);
           }
           await db.deleteItem('products', prod.id);
+          await removeSyncedBundlePromotion(prod.id);
           await store.refreshAll();
           showToast(`Product "${prod.name}" permanently deleted.`, 'info');
           closeModal();
@@ -9786,7 +9868,7 @@ function openProductModal(prod = null) {
 
       await db.putItem('products', productRecord);
 
-      // Save or clear bundle recipes
+      // Save or clear bundle recipes and sync to Promotion
       if (isBundle) {
         syncBundleStateFromDom();
         const combinedRecipes = [
@@ -9794,8 +9876,10 @@ function openProductModal(prod = null) {
           ...bundleGiftItems.map(i => ({ component_product_id: i.component_product_id, quantity: i.quantity, is_free_gift: true }))
         ];
         await saveRecipe(productRecord.id, combinedRecipes);
+        await syncBundleToPromotion(productRecord, combinedRecipes);
       } else if (prod?.is_bundle) {
         await saveRecipe(productRecord.id, []);
+        await removeSyncedBundlePromotion(productRecord.id);
       }
 
       // If new product and has cost or breakdown, log initial cost history entry
@@ -10724,11 +10808,18 @@ function openPromotionModal(promo = null) {
             <input type="text" id="promo-desc-input" class="form-input" value="${promo?.description || ''}" placeholder="e.g. Spend RM200 and receive a free Muki Acrylic Keychain!">
           </div>
         </div>
-        <div class="modal-footer">
-          <button type="button" class="btn btn-secondary" id="modal-promo-abort-btn">Cancel</button>
-          <button type="button" class="btn btn-primary" id="modal-promo-save-btn">
-            ${isEdit ? 'Save Promotion' : 'Create Promotion'}
-          </button>
+        <div class="modal-footer" style="display:flex;justify-content:space-between;align-items:center;">
+          ${isEdit ? `
+            <button type="button" class="btn btn-secondary" style="color:var(--color-danger);" id="modal-promo-delete-btn">
+              Delete Promotion
+            </button>
+          ` : '<div></div>'}
+          <div style="display:flex;gap:8px;">
+            <button type="button" class="btn btn-secondary" id="modal-promo-abort-btn">Cancel</button>
+            <button type="button" class="btn btn-primary" id="modal-promo-save-btn">
+              ${isEdit ? 'Save Promotion' : 'Create Promotion'}
+            </button>
+          </div>
         </div>
       </div>
     </div>
@@ -10736,6 +10827,18 @@ function openPromotionModal(promo = null) {
 
   document.getElementById('modal-close-btn').addEventListener('click', closeModal);
   document.getElementById('modal-promo-abort-btn').addEventListener('click', closeModal);
+
+  if (isEdit && promo) {
+    document.getElementById('modal-promo-delete-btn')?.addEventListener('click', async () => {
+      if (confirm(`Are you sure you want to permanently delete promotion "${promo.name}"?`)) {
+        await db.deleteItem('promotions', promo.id);
+        await store.refreshAll();
+        showToast(`Promotion "${promo.name}" deleted.`, 'info');
+        closeModal();
+        renderApp();
+      }
+    });
+  }
 
   const typeSelect = document.getElementById('promo-type-select');
   const valGroup = document.getElementById('promo-val-group');
@@ -10812,7 +10915,8 @@ function openPromotionModal(promo = null) {
       start_date: startDate,
       end_date: endDate,
       is_active: promo ? promo.is_active : true,
-      bundle_recipe: promo?.bundle_recipe || []
+      bundle_recipe: promo?.bundle_recipe || [],
+      linked_product_id: promo?.linked_product_id || '' 
     });
 
     showToast('Promotion saved!', 'success');
@@ -10894,9 +10998,14 @@ function openEditRecipeModal(bundleProductId) {
             <div id="recipe-gift-container" style="display:flex;flex-direction:column;gap:8px;"></div>
           </div>
         </div>
-        <div class="modal-footer">
-          <button type="button" class="btn btn-secondary" id="modal-recipe-abort-btn">Cancel</button>
-          <button type="button" class="btn btn-primary" id="modal-recipe-save-btn">Save Bundle &amp; Gifts</button>
+        <div class="modal-footer" style="display:flex;justify-content:space-between;align-items:center;">
+          <button type="button" class="btn btn-secondary" style="color:var(--color-danger);" id="modal-recipe-delete-bundle-btn">
+            Delete Bundle
+          </button>
+          <div style="display:flex;gap:8px;">
+            <button type="button" class="btn btn-secondary" id="modal-recipe-abort-btn">Cancel</button>
+            <button type="button" class="btn btn-primary" id="modal-recipe-save-btn">Save Bundle &amp; Gifts</button>
+          </div>
         </div>
       </div>
     </div>
@@ -10904,6 +11013,22 @@ function openEditRecipeModal(bundleProductId) {
 
   document.getElementById('modal-close-btn').addEventListener('click', closeModal);
   document.getElementById('modal-recipe-abort-btn').addEventListener('click', closeModal);
+
+  document.getElementById('modal-recipe-delete-bundle-btn')?.addEventListener('click', async () => {
+    if (!bundle) return;
+    if (confirm(`Are you sure you want to permanently delete bundle "${bundle.name}"? This action cannot be undone.`)) {
+      const affectedRecipes = store.recipes.filter(r => r.parent_product_id === bundle.id || r.component_product_id === bundle.id);
+      for (const r of affectedRecipes) {
+        await db.deleteItem('recipes', r.id);
+      }
+      await db.deleteItem('products', bundle.id);
+      await removeSyncedBundlePromotion(bundle.id);
+      await store.refreshAll();
+      showToast(`Bundle "${bundle.name}" permanently deleted.`, 'info');
+      closeModal();
+      renderApp();
+    }
+  });
 
   const mainContainer = document.getElementById('recipe-main-container');
   const giftContainer = document.getElementById('recipe-gift-container');
@@ -10988,6 +11113,7 @@ function openEditRecipeModal(bundleProductId) {
       const newCost = store.getComputedCost(bundleProductId);
       bundle.cost = newCost;
       await db.putItem('products', bundle);
+      await syncBundleToPromotion(bundle, components);
       await store.refreshAll();
     }
     showToast('Bundle items & free gifts updated!', 'success');
