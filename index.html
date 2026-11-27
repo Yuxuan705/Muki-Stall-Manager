@@ -4740,17 +4740,29 @@ let posMobileTab = 'catalog'; // 'catalog' | 'cart'
 let showPackagingPanel = false;
 let posPackagingItems = null;
 
+function getPackagingPresets() {
+  return Array.isArray(store.settings.packaging_presets) && store.settings.packaging_presets.length > 0
+    ? store.settings.packaging_presets
+    : [
+        { id: 'pkg_mailer_box', name: 'Mailer Box', batch_qty: 100, batch_cost: 80.00, unit_cost: 0.80 },
+        { id: 'pkg_bubble_bag', name: 'Bubble Mailer / Bag', batch_qty: 100, batch_cost: 30.00, unit_cost: 0.30 }
+      ];
+}
+
 function ensurePackagingItems() {
   if (!posPackagingItems) {
-    const saved = Array.isArray(store.settings.packaging_presets) && store.settings.packaging_presets.length > 0
-      ? store.settings.packaging_presets
-      : [
-          { id: 'pkg_mailer_box', name: 'Mailer Box', unit_cost: 0.80 },
-          { id: 'pkg_bubble_bag', name: 'Bubble Mailer / Bag', unit_cost: 0.30 }
-        ];
-    posPackagingItems = saved.map(p => ({ ...p, qty: 0 }));
+    posPackagingItems = getPackagingPresets().map(p => ({ ...p, qty: 0 }));
   }
   return posPackagingItems;
+}
+
+function refreshPosPackagingPresets() {
+  const presets = getPackagingPresets();
+  const prevQtyMap = {};
+  if (posPackagingItems) {
+    posPackagingItems.forEach(p => { prevQtyMap[p.id] = p.qty || 0; });
+  }
+  posPackagingItems = presets.map(p => ({ ...p, qty: prevQtyMap[p.id] || 0 }));
 }
 
 function togglePosPackagingPanel() {
@@ -5222,23 +5234,22 @@ function renderPos() {
                   <div style="padding:8px 10px;display:flex;flex-direction:column;gap:6px;border-top:1px solid var(--border-light);">
                     ${pkgList.map(pkg => `
                       <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;font-size:0.78rem;">
-                        <div style="flex:1;min-width:0;font-weight:600;color:var(--text-main);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">
-                          ${pkg.name}
-                        </div>
-                        <div style="display:flex;align-items:center;gap:3px;">
-                          <span style="font-size:0.7rem;color:var(--text-muted);">RM</span>
-                          <input type="number" step="0.05" min="0" class="form-input number-input pos-pkg-cost-input" data-pkg-id="${pkg.id}" value="${Number(pkg.unit_cost || 0).toFixed(2)}" style="width:56px;height:24px;padding:1px 4px;font-size:0.75rem;">
+                        <div style="flex:1;min-width:0;">
+                          <div style="font-weight:600;color:var(--text-main);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${pkg.name}</div>
+                          <div style="font-size:0.68rem;color:var(--text-muted);font-family:var(--font-mono);">${formatRM(pkg.unit_cost)} / pc</div>
                         </div>
                         <div style="display:flex;align-items:center;gap:4px;">
-                          <button type="button" class="btn btn-sm btn-secondary" data-action="pos-pkg-minus" data-pkg-id="${pkg.id}" style="width:24px;height:24px;padding:0;font-weight:700;">-</button>
-                          <span class="num" style="min-width:18px;text-align:center;font-weight:700;">${pkg.qty || 0}</span>
-                          <button type="button" class="btn btn-sm btn-secondary" data-action="pos-pkg-plus" data-pkg-id="${pkg.id}" style="width:24px;height:24px;padding:0;font-weight:700;">+</button>
+                          <button type="button" class="btn btn-sm btn-secondary" data-action="pos-pkg-minus" data-pkg-id="${pkg.id}" style="width:26px;height:26px;padding:0;font-weight:700;">-</button>
+                          <span class="num" style="min-width:20px;text-align:center;font-weight:700;">${pkg.qty || 0}</span>
+                          <button type="button" class="btn btn-sm btn-secondary" data-action="pos-pkg-plus" data-pkg-id="${pkg.id}" style="width:26px;height:26px;padding:0;font-weight:700;">+</button>
                         </div>
                       </div>
                     `).join('')}
-                    <div style="display:flex;justify-content:space-between;align-items:center;padding-top:4px;border-top:1px dashed var(--border-light);">
-                      <span style="font-size:0.7rem;color:var(--text-muted);">Added to Order COGS (not billed to buyer)</span>
-                      <button type="button" class="btn btn-sm btn-secondary" data-action="pos-add-custom-pkg" style="font-size:0.7rem;padding:2px 6px;">+ Custom</button>
+                    <div style="display:flex;justify-content:space-between;align-items:center;padding-top:6px;border-top:1px dashed var(--border-light);gap:6px;">
+                      <span style="font-size:0.68rem;color:var(--text-muted);">Added to COGS (not buyer bill)</span>
+                      <button type="button" class="btn btn-sm btn-secondary" data-action="open-manage-packaging-modal" style="font-size:0.72rem;padding:2px 8px;font-weight:700;color:var(--color-brown);">
+                        Manage Boxes &amp; Presets
+                      </button>
                     </div>
                   </div>
                 ` : ''}
@@ -7836,13 +7847,8 @@ function attachEventListeners() {
     });
   });
 
-  appRoot.querySelector('[data-action="pos-add-custom-pkg"]')?.addEventListener('click', async () => {
-    const pkgName = prompt('Packaging / Box Name (e.g. Large Mailer Box, Gift Wrap):');
-    if (!pkgName || !pkgName.trim()) return;
-    const pkgCostStr = prompt(`Unit Cost per piece for "${pkgName.trim()}" (RM):`, '0.50');
-    if (pkgCostStr === null) return;
-    await addCustomPosPackaging(pkgName.trim(), parseFloat(pkgCostStr) || 0);
-    renderApp();
+  appRoot.querySelector('[data-action="open-manage-packaging-modal"]')?.addEventListener('click', () => {
+    openManagePackagingModal();
   });
 
   // On-the-fly cart item price modification
@@ -11117,6 +11123,143 @@ function openPromotionModal(promo = null) {
     showToast('Promotion saved!', 'success');
     closeModal();
   });
+}
+
+// 8b. Manage Packaging Supplies & Box Presets Modal
+function openManagePackagingModal() {
+  const container = document.getElementById('modal-container');
+  if (!container) return;
+
+  let presets = JSON.parse(JSON.stringify(getPackagingPresets()));
+
+  function buildPkgRow(p, idx) {
+    const bQty = Math.max(1, parseFloat(p.batch_qty) || 1);
+    const bCost = parseFloat(p.batch_cost);
+    const hasBatch = !isNaN(bCost) && bCost >= 0;
+    const uCost = hasBatch ? (bCost / bQty) : (Number(p.unit_cost) || 0);
+    const dispBatchCost = hasBatch ? bCost : round(uCost * bQty);
+
+    return `
+      <div class="pkg-preset-row" data-idx="${idx}" style="background:#ffffff;border:1px solid var(--border-light);border-radius:var(--radius-sm);padding:10px;display:flex;flex-direction:column;gap:8px;">
+        <div style="display:flex;gap:8px;align-items:center;">
+          <input type="text" class="form-input pkg-name-input" value="${(p.name || '').replace(/"/g, '&quot;')}" placeholder="e.g. Mailer Box (Small), Bubble Bag" style="flex:1;font-weight:700;height:32px;">
+          <button type="button" class="btn btn-sm btn-secondary pkg-del-btn" data-idx="${idx}" style="color:var(--color-danger);height:32px;" title="Delete">${renderIcon('trash', 14)}</button>
+        </div>
+        <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;align-items:end;">
+          <div>
+            <label style="font-size:0.7rem;color:var(--text-muted);display:block;">Batch Qty (pcs)</label>
+            <input type="number" min="1" step="1" class="form-input number-input pkg-bqty-input" value="${bQty}" style="height:30px;font-size:0.82rem;">
+          </div>
+          <div>
+            <label style="font-size:0.7rem;color:var(--text-muted);display:block;">Batch Cost (RM)</label>
+            <input type="number" min="0" step="0.10" class="form-input number-input pkg-bcost-input" value="${Number(dispBatchCost).toFixed(2)}" style="height:30px;font-size:0.82rem;">
+          </div>
+          <div style="background:var(--bg-secondary);border-radius:var(--radius-sm);padding:4px 8px;text-align:right;height:30px;display:flex;flex-direction:column;justify-content:center;">
+            <span class="num pkg-unit-disp" style="font-size:0.82rem;font-weight:800;color:var(--color-brown);">
+              RM ${uCost < 0.1 && (uCost * 100) % 1 !== 0 ? uCost.toFixed(3) : uCost.toFixed(2)} / pc
+            </span>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  function renderPkgModal() {
+    container.innerHTML = `
+      <div class="modal-overlay">
+        <div class="modal-card" style="max-width:560px;width:95%;max-height:88vh;display:flex;flex-direction:column;">
+          <div class="modal-header">
+            <div class="modal-title">Manage Packaging &amp; Mailer Box Presets</div>
+            <button type="button" class="btn btn-sm btn-secondary" id="modal-close-btn">${renderIcon('x', 16)}</button>
+          </div>
+          <div class="modal-body" style="overflow-y:auto;">
+            <p style="font-size:0.82rem;color:var(--text-muted);margin-bottom:12px;line-height:1.45;">
+              Pre-configure your boxes, mailer boxes, and wrapping bags by batch purchase (e.g. 100 pcs for RM 80.00). Unit cost auto-calculates so you can pick them with 1 tap during POS checkout.
+            </p>
+            <div id="pkg-presets-list" style="display:flex;flex-direction:column;gap:10px;">
+              ${presets.length === 0 ? '<div style="font-size:0.82rem;color:var(--text-muted);font-style:italic;">No presets yet. Click "+ Add Box / Bag" below.</div>' : presets.map((p, idx) => buildPkgRow(p, idx)).join('')}
+            </div>
+            <button type="button" class="btn btn-sm btn-secondary" id="btn-add-pkg-preset" style="margin-top:12px;">
+              ${renderIcon('plus', 14)}
+              <span>+ Add Box / Bag</span>
+            </button>
+          </div>
+          <div class="modal-footer">
+            <button type="button" class="btn btn-secondary" id="modal-pkg-abort-btn">Cancel</button>
+            <button type="button" class="btn btn-primary" id="modal-pkg-save-btn">Save Presets</button>
+          </div>
+        </div>
+      </div>
+    `;
+
+    document.getElementById('modal-close-btn').addEventListener('click', closeModal);
+    document.getElementById('modal-pkg-abort-btn').addEventListener('click', closeModal);
+
+    const listEl = document.getElementById('pkg-presets-list');
+
+    function syncFromDom() {
+      presets = Array.from(listEl.querySelectorAll('.pkg-preset-row')).map((row, idx) => {
+        const old = presets[idx] || {};
+        const name = row.querySelector('.pkg-name-input')?.value.trim() || '';
+        const bQty = Math.max(1, parseInt(row.querySelector('.pkg-bqty-input')?.value, 10) || 1);
+        const bCost = Math.max(0, parseFloat(row.querySelector('.pkg-bcost-input')?.value) || 0);
+        const uCost = bQty > 0 ? (bCost / bQty) : 0;
+        return {
+          id: old.id || ('pkg_' + Date.now() + '_' + idx),
+          name,
+          batch_qty: bQty,
+          batch_cost: round(bCost),
+          unit_cost: Math.round(uCost * 1000) / 1000
+        };
+      });
+    }
+
+    listEl.addEventListener('input', (e) => {
+      const row = e.target.closest('.pkg-preset-row');
+      if (!row) return;
+      const bQty = Math.max(1, parseFloat(row.querySelector('.pkg-bqty-input')?.value) || 1);
+      const bCost = Math.max(0, parseFloat(row.querySelector('.pkg-bcost-input')?.value) || 0);
+      const uCost = bQty > 0 ? (bCost / bQty) : 0;
+      const disp = row.querySelector('.pkg-unit-disp');
+      if (disp) {
+        disp.textContent = `RM ${uCost < 0.1 && (uCost * 100) % 1 !== 0 ? uCost.toFixed(3) : uCost.toFixed(2)} / pc`;
+      }
+    });
+
+    listEl.addEventListener('click', (e) => {
+      const del = e.target.closest('.pkg-del-btn');
+      if (del) {
+        syncFromDom();
+        const idx = parseInt(del.getAttribute('data-idx'), 10);
+        presets.splice(idx, 1);
+        renderPkgModal();
+      }
+    });
+
+    document.getElementById('btn-add-pkg-preset').addEventListener('click', () => {
+      syncFromDom();
+      presets.push({
+        id: 'pkg_' + Date.now(),
+        name: '',
+        batch_qty: 100,
+        batch_cost: 0,
+        unit_cost: 0
+      });
+      renderPkgModal();
+    });
+
+    document.getElementById('modal-pkg-save-btn').addEventListener('click', async () => {
+      syncFromDom();
+      const valid = presets.filter(p => p.name);
+      await store.updateSetting('packaging_presets', valid);
+      refreshPosPackagingPresets();
+      showToast('Packaging presets saved!', 'success');
+      closeModal();
+      renderApp();
+    });
+  }
+
+  renderPkgModal();
 }
 
 // 9. Edit Bundle Recipe Modal
