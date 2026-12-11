@@ -3157,12 +3157,184 @@ async function recordKolPrGift({ items = [], productId = '', quantity = 1, packa
       date: today,
       category: 'Marketing & Ads',
       amount: totalCost,
-      description: `KOL / PR Gift: ${summaryNames.join(', ')}${kolName ? ` (${kolName})` : ''}`,
+      name: `KOL / PR Gift: ${summaryNames.join(', ')}${kolName ? ` (${kolName})` : ''}`,
       notes: detailParts,
+      kol_gift_data: {
+        items: targetItems,
+        packagingItems: validPkg.map(p => ({ id: p.id, name: p.name, qty: p.qty, unit_cost: p.unit_cost })),
+        shippingFee: shipCost,
+        kolName,
+        notes,
+        deductions: deductions.map(d => ({ productId: d.productId, qty: d.qty }))
+      },
       timestamp
     });
   }
 
+  await store.refreshAll();
+  return { totalProductCost, pkgCost, shipCost, totalCost };
+}
+
+
+/**
+ * Restore stock previously deducted for a KOL / PR Gift expense
+ */
+async function restoreKolPrGiftStock(expense) {
+  const deductions = expense?.kol_gift_data?.deductions;
+  if (!Array.isArray(deductions) || deductions.length === 0) return;
+
+  const timestamp = new Date().toISOString();
+  for (const ded of deductions) {
+    const comp = await db.getById('products', ded.productId);
+    if (!comp) continue;
+    const qty = Math.max(0, Number(ded.qty) || 0);
+    if (qty <= 0) continue;
+
+    const prevStock = Number(comp.stock) || 0;
+    comp.stock = prevStock + qty;
+    comp.updated_at = timestamp;
+
+    if (Array.isArray(comp.cost_batches) && comp.cost_batches.length > 0) {
+      comp.cost_batches[0].remaining_qty = (Number(comp.cost_batches[0].remaining_qty) || 0) + qty;
+    }
+
+    await db.putItem('products', comp);
+    await db.addItem('stock_movements', {
+      id: generateId('smov'),
+      product_id: comp.id,
+      product_name: comp.name,
+      delta: qty,
+      previous_stock: prevStock,
+      new_stock: comp.stock,
+      reason: 'kol_pr_gift_revert',
+      notes: `Reverted KOL/PR Gift (${expense.name || 'PR Gift'})`,
+      timestamp
+    });
+  }
+}
+
+/**
+ * Update an existing KOL / PR Gift expense and reconcile inventory stock
+ */
+async function updateKolPrGiftExpense(expenseId, { items = [], packagingItems = [], shippingFee = 0, kolName = '', notes = '' }) {
+  const existing = await db.getById('expenses', expenseId);
+  if (!existing) throw new Error('Expense record not found.');
+
+  // 1. Restore old deducted stock
+  await restoreKolPrGiftStock(existing);
+
+  // 2. Deduct new items
+  const targetItems = (Array.isArray(items) && items.length > 0) ? items : [];
+  if (targetItems.length === 0) throw new Error('Please select at least one product.');
+
+  const timestamp = new Date().toISOString();
+  const today = existing.date || timestamp.split('T')[0];
+  const deductions = [];
+  const summaryNames = [];
+
+  for (const entry of targetItems) {
+    const prod = await db.getById('products', entry.productId);
+    if (!prod) continue;
+    const numQty = Math.max(1, parseInt(entry.quantity, 10) || 1);
+    summaryNames.push(`${numQty}x ${prod.name}`);
+
+    const recipes = store.getProductRecipes(prod.id);
+    if (recipes && recipes.length > 0) {
+      for (const r of recipes) {
+        deductions.push({
+          productId: r.component_product_id,
+          qty: (Number(r.quantity) || 1) * numQty,
+          note: `KOL/PR Gift Edit (${prod.name} x${numQty})${kolName ? ` to ${kolName}` : ''}`
+        });
+      }
+    } else {
+      deductions.push({
+        productId: prod.id,
+        qty: numQty,
+        note: `KOL/PR Gift Edit${kolName ? ` to ${kolName}` : ''}`
+      });
+    }
+  }
+
+  let totalProductCost = 0;
+  for (const ded of deductions) {
+    const comp = await db.getById('products', ded.productId);
+    if (!comp) continue;
+
+    const prevStock = Number(comp.stock) || 0;
+    comp.stock = prevStock - ded.qty;
+    comp.updated_at = timestamp;
+
+    let batches = Array.isArray(comp.cost_batches) && comp.cost_batches.length > 0
+      ? comp.cost_batches
+      : [{
+          id: 'batch_init_' + comp.id,
+          date: comp.date || today,
+          initial_qty: prevStock,
+          remaining_qty: prevStock,
+          unit_cost: Number(comp.cost) || 0,
+          notes: 'Initial inventory batch'
+        }];
+
+    let toDeduct = ded.qty;
+    let itemCost = 0;
+    for (const b of batches) {
+      const rem = Number(b.remaining_qty) || 0;
+      if (rem > 0) {
+        const take = Math.min(toDeduct, rem);
+        itemCost += take * (Number(b.unit_cost) || 0);
+        b.remaining_qty = rem - take;
+        toDeduct -= take;
+        if (toDeduct <= 0) break;
+      }
+    }
+    if (toDeduct > 0) itemCost += toDeduct * (Number(comp.cost) || 0);
+
+    totalProductCost += itemCost;
+    comp.cost_batches = batches;
+    const activeBatch = batches.find(b => (Number(b.remaining_qty) || 0) > 0);
+    if (activeBatch) comp.cost = Number(activeBatch.unit_cost) || 0;
+
+    await db.putItem('products', comp);
+    await db.addItem('stock_movements', {
+      id: generateId('smov'),
+      product_id: comp.id,
+      product_name: comp.name,
+      delta: -ded.qty,
+      previous_stock: prevStock,
+      new_stock: comp.stock,
+      reason: 'kol_pr_gift',
+      notes: notes ? `${ded.note} — ${notes}` : ded.note,
+      timestamp
+    });
+  }
+
+  const validPkg = (packagingItems || []).filter(p => (Number(p.qty) || 0) > 0);
+  const pkgCost = validPkg.reduce((s, p) => s + ((Number(p.qty) || 0) * (Number(p.unit_cost) || 0)), 0);
+  const shipCost = Math.max(0, Number(shippingFee) || 0);
+  const totalCost = Math.round((totalProductCost + pkgCost + shipCost) * 100) / 100;
+
+  const pkgDesc = validPkg.map(p => `${p.qty}x ${p.name}`).join(', ');
+  const detailParts = [
+    `Goods: RM ${totalProductCost.toFixed(2)}`,
+    pkgCost > 0 ? `Pkg (${pkgDesc}): RM ${pkgCost.toFixed(2)}` : '',
+    shipCost > 0 ? `Shipping: RM ${shipCost.toFixed(2)}` : '',
+    notes ? notes : ''
+  ].filter(Boolean).join(' | ');
+
+  existing.amount = totalCost;
+  existing.name = `KOL / PR Gift: ${summaryNames.join(', ')}${kolName ? ` (${kolName})` : ''}`;
+  existing.notes = detailParts;
+  existing.kol_gift_data = {
+    items: targetItems,
+    packagingItems: validPkg.map(p => ({ id: p.id, name: p.name, qty: p.qty, unit_cost: p.unit_cost })),
+    shippingFee: shipCost,
+    kolName,
+    notes,
+    deductions: deductions.map(d => ({ productId: d.productId, qty: d.qty }))
+  };
+
+  await db.putItem('expenses', existing);
   await store.refreshAll();
   return { totalProductCost, pkgCost, shipCost, totalCost };
 }
@@ -6953,7 +7125,7 @@ function renderExpenses() {
                 ${expenses.map(exp => `
                   <tr>
                     <td data-label="Date" style="font-size:0.82rem;color:var(--text-muted);white-space:nowrap;">${formatDate(exp.date)}</td>
-                    <td data-label="Expense Name" style="font-weight:700;color:var(--color-brown-dark);">${exp.name}</td>
+                    <td data-label="Expense Name" style="font-weight:700;color:var(--color-brown-dark);">${exp.name || exp.description || 'Expense'}</td>
                     <td data-label="Category"><span class="badge badge-outline">${exp.category}</span></td>
                     <td data-label="Amount" class="num" style="text-align:right;font-weight:700;font-size:1.02rem;color:var(--color-brown-dark);white-space:nowrap;">${formatRM(exp.amount)}</td>
                     <td data-label="Notes" style="font-size:0.85rem;color:var(--text-muted);white-space:pre-wrap;word-break:break-word;text-align:left;line-height:1.45;">${(exp.notes || '-').trim()}</td>
@@ -8163,10 +8335,17 @@ function attachEventListeners() {
   appRoot.querySelectorAll('[data-action="delete-expense"]').forEach(btn => {
     btn.addEventListener('click', async () => {
       const id = btn.getAttribute('data-expense-id');
-      if (confirm('Delete this expense entry?')) {
+      const exp = await db.getById('expenses', id);
+      const msg = exp?.kol_gift_data
+        ? 'Delete this KOL / PR Gift record and restore its deducted product stock?'
+        : 'Delete this expense entry?';
+      if (confirm(msg)) {
+        if (exp?.kol_gift_data) {
+          await restoreKolPrGiftStock(exp);
+        }
         await db.deleteItem('expenses', id);
         await store.refreshAll();
-        showToast('Expense deleted', 'success');
+        showToast(exp?.kol_gift_data ? 'KOL Gift deleted and stock restored!' : 'Expense deleted', 'success');
       }
     });
   });
@@ -8315,7 +8494,13 @@ function attachEventListeners() {
     btn.addEventListener('click', async () => {
       const expId = btn.getAttribute('data-expense-id');
       const exp = await db.getById('expenses', expId);
-      if (exp) openExpenseModal(exp);
+      if (exp) {
+        if (exp.kol_gift_data) {
+          openKolGiftModal(exp);
+        } else {
+          openExpenseModal(exp);
+        }
+      }
     });
   });
 
@@ -9523,8 +9708,8 @@ function openAddFreeGiftModal() {
 }
 
 // 4.5 Manage Categories Modal (Dynamic Add & Delete)
-// 4b. Modal: KOL / PR Barter Gift
-function openKolGiftModal() {
+// 4b. Modal: KOL / PR Barter Gift (Create or Edit)
+function openKolGiftModal(existingExp = null) {
   const container = document.getElementById('modal-container');
   if (!container) return;
 
@@ -9534,8 +9719,16 @@ function openKolGiftModal() {
     return;
   }
 
-  const pkgPresets = getPackagingPresets().map(p => ({ ...p, qty: 0 }));
-  let giftItems = [{ productId: activeProducts[0].id, quantity: 1 }];
+  const isEdit = !!(existingExp && existingExp.kol_gift_data);
+  const kData = existingExp?.kol_gift_data || {};
+
+  const savedPkgMap = {};
+  (kData.packagingItems || []).forEach(p => { savedPkgMap[p.id] = p.qty || 0; });
+  const pkgPresets = getPackagingPresets().map(p => ({ ...p, qty: savedPkgMap[p.id] || 0 }));
+
+  let giftItems = (Array.isArray(kData.items) && kData.items.length > 0)
+    ? JSON.parse(JSON.stringify(kData.items))
+    : [{ productId: activeProducts[0].id, quantity: 1 }];
 
   function buildGiftItemRow(item, idx) {
     return `
@@ -9557,12 +9750,14 @@ function openKolGiftModal() {
     <div class="modal-overlay">
       <div class="modal-card" style="max-width:560px;width:95%;max-height:88vh;display:flex;flex-direction:column;">
         <div class="modal-header">
-          <div class="modal-title">Record KOL / PR Barter Gift</div>
+          <div class="modal-title">${isEdit ? 'Edit KOL / PR Barter Gift' : 'Record KOL / PR Barter Gift'}</div>
           <button type="button" class="btn btn-sm btn-secondary" id="modal-close-btn">${renderIcon('x', 16)}</button>
         </div>
         <div class="modal-body" style="overflow-y:auto;">
           <p style="font-size:0.82rem;color:var(--text-muted);margin-bottom:12px;line-height:1.45;">
-            Send multiple products or bundles to KOLs / influencers for XHS or IG promotion. Stock deducts automatically and total cost is logged under <strong>Marketing &amp; Ads</strong> in Expenses.
+            ${isEdit
+              ? 'Update products, quantities, packaging, or shipping fee. Inventory stock and the Marketing &amp; Ads expense will automatically reconcile.'
+              : 'Send multiple products or bundles to KOLs / influencers for XHS or IG promotion. Stock deducts automatically and total cost is logged under <strong>Marketing &amp; Ads</strong> in Expenses.'}
           </p>
 
           <!-- Multi-Product List -->
@@ -9582,11 +9777,11 @@ function openKolGiftModal() {
           <div class="grid-2">
             <div class="form-group">
               <label class="form-label">KOL / Platform (e.g. XHS / IG)</label>
-              <input type="text" id="kol-name-input" class="form-input" placeholder="e.g. @muki_fan (XHS Barter)">
+              <input type="text" id="kol-name-input" class="form-input" value="${(kData.kolName || '').replace(/"/g, '&quot;')}" placeholder="e.g. @muki_fan (XHS Barter)">
             </div>
             <div class="form-group">
               <label class="form-label">Shipping Fee Paid (RM)</label>
-              <input type="number" id="kol-ship-input" class="form-input number-input" min="0" step="0.10" value="0.00">
+              <input type="number" id="kol-ship-input" class="form-input number-input" min="0" step="0.10" value="${Number(kData.shippingFee || 0).toFixed(2)}">
             </div>
           </div>
 
@@ -9600,7 +9795,7 @@ function openKolGiftModal() {
                   <span>${pkg.name} <span style="color:var(--text-muted);font-size:0.72rem;">(${formatRM(pkg.unit_cost)}/pc)</span></span>
                   <div style="display:flex;align-items:center;gap:6px;">
                     <button type="button" class="btn btn-sm btn-secondary kol-pkg-minus" data-pkg-id="${pkg.id}" style="width:24px;height:24px;padding:0;">-</button>
-                    <span class="num kol-pkg-qty" data-pkg-id="${pkg.id}" style="min-width:18px;text-align:center;font-weight:700;">0</span>
+                    <span class="num kol-pkg-qty" data-pkg-id="${pkg.id}" style="min-width:18px;text-align:center;font-weight:700;">${pkg.qty || 0}</span>
                     <button type="button" class="btn btn-sm btn-secondary kol-pkg-plus" data-pkg-id="${pkg.id}" style="width:24px;height:24px;padding:0;">+</button>
                   </div>
                 </div>
@@ -9610,19 +9805,19 @@ function openKolGiftModal() {
 
           <div class="form-group">
             <label class="form-label">Notes (Optional)</label>
-            <input type="text" id="kol-notes-input" class="form-input" placeholder="e.g. Christmas promo video collab">
+            <input type="text" id="kol-notes-input" class="form-input" value="${(kData.notes || '').replace(/"/g, '&quot;')}" placeholder="e.g. Christmas promo video collab">
           </div>
 
           <div style="background:var(--bg-secondary);border:1px solid var(--border-light);border-left:4px solid var(--color-brown);border-radius:var(--radius-sm);padding:10px 12px;">
             <label style="display:flex;align-items:center;gap:8px;font-size:0.82rem;font-weight:700;color:var(--color-brown-dark);cursor:pointer;">
-              <input type="checkbox" id="kol-record-exp-chk" checked>
-              <span>Log total PR cost <strong id="kol-total-cost-disp" style="color:var(--color-brown);font-family:var(--font-mono);">RM 0.00</strong> to Expenses (Marketing &amp; Ads)</span>
+              <input type="checkbox" id="kol-record-exp-chk" checked ${isEdit ? 'disabled' : ''}>
+              <span>${isEdit ? 'Updated PR cost:' : 'Log total PR cost'} <strong id="kol-total-cost-disp" style="color:var(--color-brown);font-family:var(--font-mono);">RM 0.00</strong> to Expenses (Marketing &amp; Ads)</span>
             </label>
           </div>
         </div>
         <div class="modal-footer">
           <button type="button" class="btn btn-secondary" id="modal-kol-abort-btn">Cancel</button>
-          <button type="button" class="btn btn-primary" id="modal-kol-submit-btn">Confirm &amp; Deduct Stock</button>
+          <button type="button" class="btn btn-primary" id="modal-kol-submit-btn">${isEdit ? 'Save Changes &amp; Sync Stock' : 'Confirm &amp; Deduct Stock'}</button>
         </div>
       </div>
     </div>
@@ -9721,19 +9916,30 @@ function openKolGiftModal() {
     const recordAsExpense = document.getElementById('kol-record-exp-chk')?.checked !== false;
 
     try {
-      const res = await recordKolPrGift({
-        items: validItems,
-        packagingItems: pkgPresets,
-        shippingFee,
-        kolName,
-        notes,
-        recordAsExpense
-      });
-      showToast(`KOL / PR Gift recorded! Stock deducted (Cost: ${formatRM(res.totalCost)})`, 'success');
+      if (isEdit) {
+        const res = await updateKolPrGiftExpense(existingExp.id, {
+          items: validItems,
+          packagingItems: pkgPresets,
+          shippingFee,
+          kolName,
+          notes
+        });
+        showToast(`KOL Gift updated & stock reconciled (Cost: ${formatRM(res.totalCost)})`, 'success');
+      } else {
+        const res = await recordKolPrGift({
+          items: validItems,
+          packagingItems: pkgPresets,
+          shippingFee,
+          kolName,
+          notes,
+          recordAsExpense
+        });
+        showToast(`KOL / PR Gift recorded! Stock deducted (Cost: ${formatRM(res.totalCost)})`, 'success');
+      }
       closeModal();
       renderApp();
     } catch (err) {
-      alert(err.message || 'Failed to record KOL gift.');
+      alert(err.message || 'Failed to save KOL gift.');
     }
   });
 }
@@ -11139,7 +11345,7 @@ function openExpenseModal(exp = null) {
         <div class="modal-body">
           <div class="form-group">
             <label class="form-label">Expense Name</label>
-            <input type="text" id="exp-name-input" class="form-input" value="${exp?.name || ''}" placeholder="e.g. Market Booth Fee, Petrol, Parking, OPP Bags">
+            <input type="text" id="exp-name-input" class="form-input" value="${exp?.name || exp?.description || ''}" placeholder="e.g. Market Booth Fee, Petrol, Parking, OPP Bags">
           </div>
 
           <div class="grid-2">
