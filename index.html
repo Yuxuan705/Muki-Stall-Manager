@@ -3179,8 +3179,76 @@ async function recordKolPrGift({ items = [], productId = '', quantity = 1, packa
 /**
  * Restore stock previously deducted for a KOL / PR Gift expense
  */
+function parseLegacyKolGiftExpense(expense) {
+  const rawName = (expense?.name || expense?.description || '').trim();
+  const rawNotes = (expense?.notes || '').trim();
+  if (!rawName.startsWith('KOL / PR Gift:')) return null;
+
+  let body = rawName.replace(/^KOL \/ PR Gift:\s*/, '').trim();
+  let kolName = '';
+  // Try extracting trailing (KOL Name) if it's not part of a known product name
+  const parenMatch = body.match(/\s*\(([^()]+)\)\s*$/);
+  if (parenMatch) {
+    const candidateWithout = body.slice(0, parenMatch.index).trim();
+    const isProdEnding = (store.products || []).some(p => candidateWithout.endsWith(p.name));
+    if (!isProdEnding || body.endsWith('(' + parenMatch[1] + ')')) {
+      // Check if candidateWithout parses cleanly as Nx Product
+      const testParts = candidateWithout.split(/,\s*(?=\d+x\s+)/);
+      const allMatch = testParts.every(part => {
+        const m = part.match(/^(\d+)x\s+(.+)$/);
+        return m && (store.products || []).some(p => p.name === m[2].trim());
+      });
+      if (allMatch) {
+        kolName = parenMatch[1].trim();
+        body = candidateWithout;
+      }
+    }
+  }
+
+  const items = [];
+  const deductions = [];
+  const parts = body.split(/,\s*(?=\d+x\s+)/);
+  for (const part of parts) {
+    const m = part.match(/^(\d+)x\s+(.+)$/);
+    if (!m) continue;
+    const qty = Math.max(1, parseInt(m[1], 10) || 1);
+    const pName = m[2].trim();
+    const prod = (store.products || []).find(p => p.name === pName);
+    if (prod) {
+      items.push({ productId: prod.id, quantity: qty });
+      const recs = store.getProductRecipes(prod.id);
+      if (recs && recs.length > 0) {
+        recs.forEach(r => deductions.push({ productId: r.component_product_id, qty: (Number(r.quantity) || 1) * qty }));
+      } else {
+        deductions.push({ productId: prod.id, qty });
+      }
+    }
+  }
+
+  const pkgMatch = rawNotes.match(/Pkg \((.+?)\):\s*RM\s*[\d.]+/);
+  const packagingItems = [];
+  if (pkgMatch) {
+    const pkgParts = pkgMatch[1].split(/,\s*(?=\d+x\s+)/);
+    for (const pp of pkgParts) {
+      const m = pp.match(/^(\d+)x\s+(.+)$/);
+      if (m) {
+        packagingItems.push({ name: m[2].trim(), qty: Math.max(1, parseInt(m[1], 10) || 1) });
+      }
+    }
+  }
+
+  const shipMatch = rawNotes.match(/Shipping:\s*RM\s*([\d.]+)/);
+  const shippingFee = shipMatch ? (parseFloat(shipMatch[1]) || 0) : 0;
+
+  return { items, packagingItems, shippingFee, kolName, notes: '', deductions };
+}
+
 async function restoreKolPrGiftStock(expense) {
-  const deductions = expense?.kol_gift_data?.deductions;
+  let deductions = expense?.kol_gift_data?.deductions;
+  if (!Array.isArray(deductions) || deductions.length === 0) {
+    const parsed = parseLegacyKolGiftExpense(expense);
+    deductions = parsed?.deductions || [];
+  }
   if (!Array.isArray(deductions) || deductions.length === 0) return;
 
   const timestamp = new Date().toISOString();
@@ -8336,16 +8404,17 @@ function attachEventListeners() {
     btn.addEventListener('click', async () => {
       const id = btn.getAttribute('data-expense-id');
       const exp = await db.getById('expenses', id);
-      const msg = exp?.kol_gift_data
+      const isKol = !!(exp?.kol_gift_data || (exp?.name || exp?.description || '').startsWith('KOL / PR Gift:'));
+      const msg = isKol
         ? 'Delete this KOL / PR Gift record and restore its deducted product stock?'
         : 'Delete this expense entry?';
       if (confirm(msg)) {
-        if (exp?.kol_gift_data) {
+        if (isKol) {
           await restoreKolPrGiftStock(exp);
         }
         await db.deleteItem('expenses', id);
         await store.refreshAll();
-        showToast(exp?.kol_gift_data ? 'KOL Gift deleted and stock restored!' : 'Expense deleted', 'success');
+        showToast(isKol ? 'KOL Gift deleted and stock restored!' : 'Expense deleted', 'success');
       }
     });
   });
@@ -8495,7 +8564,7 @@ function attachEventListeners() {
       const expId = btn.getAttribute('data-expense-id');
       const exp = await db.getById('expenses', expId);
       if (exp) {
-        if (exp.kol_gift_data) {
+        if (exp.kol_gift_data || (exp.name || exp.description || '').startsWith('KOL / PR Gift:')) {
           openKolGiftModal(exp);
         } else {
           openExpenseModal(exp);
@@ -9719,12 +9788,19 @@ function openKolGiftModal(existingExp = null) {
     return;
   }
 
-  const isEdit = !!(existingExp && existingExp.kol_gift_data);
-  const kData = existingExp?.kol_gift_data || {};
+  const isEdit = !!(existingExp && (existingExp.kol_gift_data || (existingExp.name || existingExp.description || '').startsWith('KOL / PR Gift:')));
+  const kData = existingExp?.kol_gift_data || (isEdit ? (parseLegacyKolGiftExpense(existingExp) || {}) : {});
 
   const savedPkgMap = {};
-  (kData.packagingItems || []).forEach(p => { savedPkgMap[p.id] = p.qty || 0; });
-  const pkgPresets = getPackagingPresets().map(p => ({ ...p, qty: savedPkgMap[p.id] || 0 }));
+  const savedPkgNameMap = {};
+  (kData.packagingItems || []).forEach(p => {
+    if (p.id) savedPkgMap[p.id] = p.qty || 0;
+    if (p.name) savedPkgNameMap[p.name] = p.qty || 0;
+  });
+  const pkgPresets = getPackagingPresets().map(p => ({
+    ...p,
+    qty: savedPkgMap[p.id] ?? savedPkgNameMap[p.name] ?? 0
+  }));
 
   let giftItems = (Array.isArray(kData.items) && kData.items.length > 0)
     ? JSON.parse(JSON.stringify(kData.items))
