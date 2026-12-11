@@ -3042,32 +3042,43 @@ async function manageDisplaySample({ productId, action, quantity = 1, notes = ''
 /**
  * Record KOL / PR Barter Gift (deducts stock + FIFO batches and optionally logs Marketing & Ads expense)
  */
-async function recordKolPrGift({ productId, quantity = 1, packagingItems = [], shippingFee = 0, kolName = '', notes = '', recordAsExpense = true }) {
-  const product = await db.getById('products', productId);
-  if (!product) throw new Error('Product not found.');
+async function recordKolPrGift({ items = [], productId = '', quantity = 1, packagingItems = [], shippingFee = 0, kolName = '', notes = '', recordAsExpense = true }) {
+  const targetItems = (Array.isArray(items) && items.length > 0)
+    ? items
+    : (productId ? [{ productId, quantity }] : []);
+
+  if (targetItems.length === 0) throw new Error('Please select at least one product.');
 
   const timestamp = new Date().toISOString();
   const today = timestamp.split('T')[0];
-  const numQty = Math.max(1, parseInt(quantity, 10) || 1);
-
-  const recipes = store.getProductRecipes(productId);
   const deductions = [];
+  const summaryNames = [];
 
-  if (recipes && recipes.length > 0) {
-    for (const r of recipes) {
+  for (const entry of targetItems) {
+    const prod = await db.getById('products', entry.productId);
+    if (!prod) continue;
+    const numQty = Math.max(1, parseInt(entry.quantity, 10) || 1);
+    summaryNames.push(`${numQty}x ${prod.name}`);
+
+    const recipes = store.getProductRecipes(prod.id);
+    if (recipes && recipes.length > 0) {
+      for (const r of recipes) {
+        deductions.push({
+          productId: r.component_product_id,
+          qty: (Number(r.quantity) || 1) * numQty,
+          note: `KOL/PR Gift (${prod.name} x${numQty})${kolName ? ` to ${kolName}` : ''}`
+        });
+      }
+    } else {
       deductions.push({
-        productId: r.component_product_id,
-        qty: (Number(r.quantity) || 1) * numQty,
-        note: `KOL/PR Gift (${product.name} x${numQty})${kolName ? ` to ${kolName}` : ''}`
+        productId: prod.id,
+        qty: numQty,
+        note: `KOL/PR Gift${kolName ? ` to ${kolName}` : ''}`
       });
     }
-  } else {
-    deductions.push({
-      productId,
-      qty: numQty,
-      note: `KOL/PR Gift${kolName ? ` to ${kolName}` : ''}`
-    });
   }
+
+  if (deductions.length === 0) throw new Error('No valid products found to deduct.');
 
   let totalProductCost = 0;
 
@@ -3146,7 +3157,7 @@ async function recordKolPrGift({ productId, quantity = 1, packagingItems = [], s
       date: today,
       category: 'Marketing & Ads',
       amount: totalCost,
-      description: `KOL / PR Gift: ${numQty}x ${product.name}${kolName ? ` (${kolName})` : ''}`,
+      description: `KOL / PR Gift: ${summaryNames.join(', ')}${kolName ? ` (${kolName})` : ''}`,
       notes: detailParts,
       timestamp
     });
@@ -9524,33 +9535,47 @@ function openKolGiftModal() {
   }
 
   const pkgPresets = getPackagingPresets().map(p => ({ ...p, qty: 0 }));
+  let giftItems = [{ productId: activeProducts[0].id, quantity: 1 }];
+
+  function buildGiftItemRow(item, idx) {
+    return `
+      <div class="kol-gift-item-row" data-idx="${idx}" style="display:flex;gap:8px;align-items:center;">
+        <select class="form-select kol-item-prod-select" style="flex:1;height:34px;font-size:0.84rem;">
+          ${activeProducts.map(p => {
+            const avail = store.getAvailableStock(p.id);
+            const uCost = store.getComputedCost(p.id);
+            return `<option value="${p.id}" data-cost="${uCost}" ${p.id === item.productId ? 'selected' : ''}>${p.name} (Stock: ${avail} | RM ${uCost.toFixed(2)})</option>`;
+          }).join('')}
+        </select>
+        <input type="number" class="form-input number-input kol-item-qty-input" min="1" step="1" value="${item.quantity || 1}" style="width:68px;height:34px;font-size:0.84rem;">
+        <button type="button" class="btn btn-sm btn-secondary kol-item-del-btn" data-idx="${idx}" style="height:34px;color:var(--color-danger);" ${giftItems.length <= 1 ? 'disabled' : ''} title="Remove">${renderIcon('trash', 14)}</button>
+      </div>
+    `;
+  }
 
   container.innerHTML = `
     <div class="modal-overlay">
-      <div class="modal-card" style="max-width:540px;width:95%;max-height:88vh;display:flex;flex-direction:column;">
+      <div class="modal-card" style="max-width:560px;width:95%;max-height:88vh;display:flex;flex-direction:column;">
         <div class="modal-header">
           <div class="modal-title">Record KOL / PR Barter Gift</div>
           <button type="button" class="btn btn-sm btn-secondary" id="modal-close-btn">${renderIcon('x', 16)}</button>
         </div>
         <div class="modal-body" style="overflow-y:auto;">
           <p style="font-size:0.82rem;color:var(--text-muted);margin-bottom:12px;line-height:1.45;">
-            Send products or bundles to KOLs / influencers for XHS or IG promotion. Stock deducts automatically and total cost is logged under <strong>Marketing &amp; Ads</strong> in Expenses (without mixing into customer sales).
+            Send multiple products or bundles to KOLs / influencers for XHS or IG promotion. Stock deducts automatically and total cost is logged under <strong>Marketing &amp; Ads</strong> in Expenses.
           </p>
 
-          <div class="grid-2">
-            <div class="form-group">
-              <label class="form-label">Product / Bundle Sent</label>
-              <select id="kol-prod-select" class="form-select">
-                ${activeProducts.map(p => {
-                  const avail = store.getAvailableStock(p.id);
-                  const uCost = store.getComputedCost(p.id);
-                  return `<option value="${p.id}" data-cost="${uCost}">${p.name} (Stock: ${avail} | Cost: RM ${uCost.toFixed(2)})</option>`;
-                }).join('')}
-              </select>
+          <!-- Multi-Product List -->
+          <div style="background:var(--bg-secondary);border:1px solid var(--border-light);border-radius:var(--radius-sm);padding:10px;margin-bottom:12px;">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+              <span style="font-size:0.75rem;font-weight:700;color:var(--color-brown);text-transform:uppercase;">Products / Bundles Sent</span>
+              <button type="button" class="btn btn-sm btn-secondary" id="btn-kol-add-item" style="font-size:0.74rem;padding:2px 8px;background:#ffffff;">
+                ${renderIcon('plus', 12)}
+                <span>+ Add Product</span>
+              </button>
             </div>
-            <div class="form-group">
-              <label class="form-label">Quantity</label>
-              <input type="number" id="kol-qty-input" class="form-input number-input" min="1" step="1" value="1">
+            <div id="kol-items-list" style="display:flex;flex-direction:column;gap:8px;">
+              ${giftItems.map((it, idx) => buildGiftItemRow(it, idx)).join('')}
             </div>
           </div>
 
@@ -9606,22 +9631,54 @@ function openKolGiftModal() {
   document.getElementById('modal-close-btn').addEventListener('click', closeModal);
   document.getElementById('modal-kol-abort-btn').addEventListener('click', closeModal);
 
-  const prodSelect = document.getElementById('kol-prod-select');
-  const qtyInput = document.getElementById('kol-qty-input');
+  const itemsListEl = document.getElementById('kol-items-list');
   const shipInput = document.getElementById('kol-ship-input');
   const totalDisp = document.getElementById('kol-total-cost-disp');
 
-  function updateTotal() {
-    const opt = prodSelect.options[prodSelect.selectedIndex];
-    const uCost = parseFloat(opt?.getAttribute('data-cost')) || 0;
-    const q = Math.max(1, parseInt(qtyInput.value, 10) || 1);
-    const ship = Math.max(0, parseFloat(shipInput.value) || 0);
-    const pkgCost = pkgPresets.reduce((s, p) => s + ((Number(p.qty) || 0) * (Number(p.unit_cost) || 0)), 0);
-    totalDisp.textContent = formatRM((uCost * q) + pkgCost + ship);
+  function syncGiftItemsFromDom() {
+    giftItems = Array.from(itemsListEl.querySelectorAll('.kol-gift-item-row')).map(row => ({
+      productId: row.querySelector('.kol-item-prod-select')?.value || '',
+      quantity: Math.max(1, parseInt(row.querySelector('.kol-item-qty-input')?.value, 10) || 1)
+    }));
   }
 
-  prodSelect.addEventListener('change', updateTotal);
-  qtyInput.addEventListener('input', updateTotal);
+  function updateTotal() {
+    let goodsCost = 0;
+    itemsListEl.querySelectorAll('.kol-gift-item-row').forEach(row => {
+      const sel = row.querySelector('.kol-item-prod-select');
+      const opt = sel?.options[sel.selectedIndex];
+      const uCost = parseFloat(opt?.getAttribute('data-cost')) || 0;
+      const q = Math.max(1, parseInt(row.querySelector('.kol-item-qty-input')?.value, 10) || 1);
+      goodsCost += uCost * q;
+    });
+    const ship = Math.max(0, parseFloat(shipInput.value) || 0);
+    const pkgCost = pkgPresets.reduce((s, p) => s + ((Number(p.qty) || 0) * (Number(p.unit_cost) || 0)), 0);
+    totalDisp.textContent = formatRM(goodsCost + pkgCost + ship);
+  }
+
+  function renderGiftItemsList() {
+    itemsListEl.innerHTML = giftItems.map((it, idx) => buildGiftItemRow(it, idx)).join('');
+    updateTotal();
+  }
+
+  itemsListEl.addEventListener('change', () => { syncGiftItemsFromDom(); updateTotal(); });
+  itemsListEl.addEventListener('input', () => { syncGiftItemsFromDom(); updateTotal(); });
+  itemsListEl.addEventListener('click', (e) => {
+    const delBtn = e.target.closest('.kol-item-del-btn');
+    if (delBtn && giftItems.length > 1) {
+      syncGiftItemsFromDom();
+      const idx = parseInt(delBtn.getAttribute('data-idx'), 10);
+      giftItems.splice(idx, 1);
+      renderGiftItemsList();
+    }
+  });
+
+  document.getElementById('btn-kol-add-item')?.addEventListener('click', () => {
+    syncGiftItemsFromDom();
+    giftItems.push({ productId: activeProducts[0].id, quantity: 1 });
+    renderGiftItemsList();
+  });
+
   shipInput.addEventListener('input', updateTotal);
 
   container.querySelectorAll('.kol-pkg-minus').forEach(btn => {
@@ -9651,8 +9708,13 @@ function openKolGiftModal() {
   updateTotal();
 
   document.getElementById('modal-kol-submit-btn').addEventListener('click', async () => {
-    const productId = prodSelect.value;
-    const quantity = Math.max(1, parseInt(qtyInput.value, 10) || 1);
+    syncGiftItemsFromDom();
+    const validItems = giftItems.filter(it => it.productId);
+    if (validItems.length === 0) {
+      alert('Please select at least one product.');
+      return;
+    }
+
     const kolName = document.getElementById('kol-name-input').value.trim();
     const shippingFee = Math.max(0, parseFloat(shipInput.value) || 0);
     const notes = document.getElementById('kol-notes-input').value.trim();
@@ -9660,8 +9722,7 @@ function openKolGiftModal() {
 
     try {
       const res = await recordKolPrGift({
-        productId,
-        quantity,
+        items: validItems,
         packagingItems: pkgPresets,
         shippingFee,
         kolName,
