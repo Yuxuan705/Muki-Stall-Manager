@@ -10146,7 +10146,64 @@ function openProductModal(prod = null) {
 
   const defaultDate = prod?.date || new Date().toISOString().split('T')[0];
 
+  let formDraft = {
+    date: defaultDate,
+    category: prod?.category || categories[0] || '',
+    name: prod?.name || '',
+    is_active: prod ? (prod.is_active !== false) : true,
+    is_bundle: Boolean(prod?.is_bundle),
+    selling_price: prod ? (prod.selling_price ?? 0) : 0,
+    cost: prod ? (prod.cost ?? 0) : 0,
+    stock: prod ? (prod.stock ?? 0) : 0,
+    display_stock: prod ? (prod.display_stock ?? 0) : 0,
+    reserved_stock: prod ? (prod.reserved_stock ?? 0) : 0,
+    description: prod?.description || ''
+  };
+
+  function saveFormDraft() {
+    const dEl = document.getElementById('prod-date-input');
+    const cEl = document.getElementById('prod-cat-select');
+    const nEl = document.getElementById('prod-name-input');
+    const sEl = document.getElementById('prod-status-select');
+    const bEl = document.getElementById('prod-bundle-select');
+    const pEl = document.getElementById('prod-price-input');
+    const costEl = document.getElementById('prod-cost-input');
+    const stEl = document.getElementById('prod-stock-input');
+    const dsEl = document.getElementById('prod-display-stock-input');
+    const rsEl = document.getElementById('prod-reserved-stock-input');
+    const descEl = document.getElementById('prod-desc-input');
+
+    if (dEl) formDraft.date = dEl.value || defaultDate;
+    if (cEl) formDraft.category = cEl.value;
+    if (nEl) formDraft.name = nEl.value;
+    if (sEl) formDraft.is_active = sEl.value !== 'false';
+    if (bEl) formDraft.is_bundle = bEl.value === 'true';
+    if (pEl) formDraft.selling_price = pEl.value;
+    if (costEl) formDraft.cost = costEl.value;
+    if (stEl) formDraft.stock = stEl.value;
+    if (dsEl) formDraft.display_stock = dsEl.value;
+    if (rsEl) formDraft.reserved_stock = rsEl.value;
+    if (descEl) formDraft.description = descEl.value;
+
+    // Also preserve bundle items & gifts if currently rendered
+    const mainList = document.getElementById('bundle-main-items-list');
+    const giftList = document.getElementById('bundle-gift-items-list');
+    if (mainList) {
+      bundleMainItems = Array.from(mainList.querySelectorAll('.bundle-recipe-row')).map(row => ({
+        component_product_id: row.querySelector('.brec-prod-select')?.value || '',
+        quantity: Math.max(1, parseInt(row.querySelector('.brec-qty-input')?.value, 10) || 1)
+      })).filter(x => x.component_product_id);
+    }
+    if (giftList) {
+      bundleGiftItems = Array.from(giftList.querySelectorAll('.bundle-recipe-row')).map(row => ({
+        component_product_id: row.querySelector('.brec-prod-select')?.value || '',
+        quantity: Math.max(1, parseInt(row.querySelector('.brec-qty-input')?.value, 10) || 1)
+      })).filter(x => x.component_product_id);
+    }
+  }
+
   function renderProductModal() {
+    const prevScroll = container.querySelector('.modal-body')?.scrollTop || 0;
     container.innerHTML = `
       <div class="modal-overlay">
         <div class="modal-card" style="max-width:680px;width:95%;max-height:88vh;display:flex;flex-direction:column;">
@@ -10158,13 +10215,13 @@ function openProductModal(prod = null) {
             <div class="grid-2">
               <div class="form-group">
                 <label class="form-label">Date Added / Restock Date</label>
-                <input type="date" id="prod-date-input" class="form-input" value="${defaultDate}">
+                <input type="date" id="prod-date-input" class="form-input" value="${formDraft.date}">
               </div>
               <div class="form-group">
                 <label class="form-label">Category</label>
                 <select id="prod-cat-select" class="form-select">
                   ${categories.map(c => `
-                    <option value="${c}" ${prod?.category === c ? 'selected' : ''}>${c}</option>
+                    <option value="${c}" ${formDraft.category === c ? 'selected' : ''}>${c}</option>
                   `).join('')}
                 </select>
               </div>
@@ -10173,13 +10230,13 @@ function openProductModal(prod = null) {
             <div class="grid-2">
               <div class="form-group">
                 <label class="form-label">Product Name</label>
-                <input type="text" id="prod-name-input" class="form-input" value="${prod?.name || ''}" placeholder="e.g. Clicker / Sticker / Keychain">
+                <input type="text" id="prod-name-input" class="form-input" value="${(formDraft.name || '').replace(/"/g, '&quot;')}" placeholder="e.g. Clicker / Sticker / Keychain">
               </div>
               <div class="form-group">
                 <label class="form-label">Product Status</label>
                 <select id="prod-status-select" class="form-select">
-                  <option value="true" ${prod?.is_active !== false ? 'selected' : ''}>Active (Available in POS)</option>
-                  <option value="false" ${prod?.is_active === false ? 'selected' : ''}>Disabled (Hidden from POS)</option>
+                  <option value="true" ${formDraft.is_active !== false ? 'selected' : ''}>Active (Available in POS)</option>
+                  <option value="false" ${formDraft.is_active === false ? 'selected' : ''}>Disabled (Hidden from POS)</option>
                 </select>
               </div>
             </div>
@@ -10187,8 +10244,8 @@ function openProductModal(prod = null) {
             <div class="form-group">
               <label class="form-label">Is Bundle Set?</label>
               <select id="prod-bundle-select" class="form-select">
-                <option value="false" ${!prod?.is_bundle ? 'selected' : ''}>Single Physical Item</option>
-                <option value="true" ${prod?.is_bundle ? 'selected' : ''}>Bundle (Uses Recipe)</option>
+                <option value="false" ${!formDraft.is_bundle ? 'selected' : ''}>Single Physical Item</option>
+                <option value="true" ${formDraft.is_bundle ? 'selected' : ''}>Bundle (Uses Recipe)</option>
               </select>
             </div>
 
@@ -10196,7 +10253,7 @@ function openProductModal(prod = null) {
             <div style="background:var(--bg-secondary);border:1px solid var(--border-light);border-radius:var(--radius-md);padding:12px;margin-bottom:14px;">
               <div class="form-group" style="margin-bottom:10px;">
                 <label class="form-label" style="font-weight:700;color:var(--color-brown);">Base Selling Price (RM)</label>
-                <input type="number" step="0.05" id="prod-price-input" class="form-input number-input" value="${prod ? prod.selling_price : 0}" style="max-width:200px;font-size:1.05rem;font-weight:700;">
+                <input type="number" step="0.05" id="prod-price-input" class="form-input number-input" value="${formDraft.selling_price}" style="max-width:200px;font-size:1.05rem;font-weight:700;">
               </div>
 
               <!-- Tiered Pricing Header -->
@@ -10309,7 +10366,7 @@ function openProductModal(prod = null) {
                 </span>
                 <div style="display:flex;align-items:center;gap:6px;">
                   <span style="font-size:0.75rem;color:var(--text-muted);font-weight:600;">Final Unit Cost (RM):</span>
-                  <input type="number" step="0.01" id="prod-cost-input" class="form-input number-input" value="${prod ? prod.cost : 0}" style="width:110px;font-weight:700;height:30px;padding:2px 8px;">
+                  <input type="number" step="0.01" id="prod-cost-input" class="form-input number-input" value="${formDraft.cost}" style="width:110px;font-weight:700;height:30px;padding:2px 8px;">
                   <button type="button" class="btn btn-sm btn-secondary" id="btn-modal-sync-cost" style="font-size:0.72rem;padding:3px 8px;" title="Copy computed breakdown total into Final Unit Cost">
                     Apply Breakdown
                   </button>
@@ -10318,26 +10375,26 @@ function openProductModal(prod = null) {
             </div>
 
             <!-- Stock Group -->
-            <div class="grid-3" id="prod-stock-group" style="${prod?.is_bundle ? 'display:none;' : ''}">
+            <div class="grid-3" id="prod-stock-group" style="${formDraft.is_bundle ? 'display:none;' : ''}">
               <div class="form-group">
                 <label class="form-label">Sellable Stock</label>
-                <input type="number" id="prod-stock-input" class="form-input number-input" value="${prod ? (prod.stock ?? 0) : 0}">
+                <input type="number" id="prod-stock-input" class="form-input number-input" value="${formDraft.stock}">
                 <div style="font-size:0.72rem;color:var(--text-muted);margin-top:2px;">For booth sale</div>
               </div>
               <div class="form-group">
                 <label class="form-label">Display Sample</label>
-                <input type="number" id="prod-display-stock-input" class="form-input number-input" value="${prod ? (prod.display_stock ?? 0) : 0}">
+                <input type="number" id="prod-display-stock-input" class="form-input number-input" value="${formDraft.display_stock}">
                 <div style="font-size:0.72rem;color:var(--text-muted);margin-top:2px;">Table tester</div>
               </div>
               <div class="form-group">
                 <label class="form-label">Personal Keepsake</label>
-                <input type="number" id="prod-reserved-stock-input" class="form-input number-input" value="${prod ? (prod.reserved_stock ?? 0) : 0}">
+                <input type="number" id="prod-reserved-stock-input" class="form-input number-input" value="${formDraft.reserved_stock}">
                 <div style="font-size:0.72rem;color:var(--text-muted);margin-top:2px;">Self-reserved</div>
               </div>
             </div>
 
             <!-- Bundle Contents & Free Gifts (Recipe) Group -->
-            <div id="prod-bundle-recipe-group" style="display:${prod?.is_bundle ? 'block' : 'none'};background:var(--bg-secondary);border:1px solid var(--border-light);border-left:4px solid var(--color-brown);border-radius:var(--radius-md);padding:12px;margin-bottom:14px;">
+            <div id="prod-bundle-recipe-group" style="display:${formDraft.is_bundle ? 'block' : 'none'};background:var(--bg-secondary);border:1px solid var(--border-light);border-left:4px solid var(--color-brown);border-radius:var(--radius-md);padding:12px;margin-bottom:14px;">
               <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;flex-wrap:wrap;gap:6px;">
                 <div>
                   <div style="font-size:0.82rem;font-weight:700;text-transform:uppercase;color:var(--color-brown);">
@@ -10388,7 +10445,7 @@ function openProductModal(prod = null) {
 
             <div class="form-group">
               <label class="form-label">Description / Notes (Optional)</label>
-              <textarea id="prod-desc-input" class="form-textarea" rows="2" placeholder="Optional notes or details">${prod?.description || ''}</textarea>
+              <textarea id="prod-desc-input" class="form-textarea" rows="2" placeholder="Optional notes or details">${formDraft.description || ''}</textarea>
             </div>
           </div>
           <div class="modal-footer" style="display:flex;justify-content:space-between;align-items:center;">
@@ -10647,8 +10704,15 @@ function openProductModal(prod = null) {
       }
     });
 
+    // Restore scroll position after partial re-render
+    if (prevScroll > 0) {
+      const mb = container.querySelector('.modal-body');
+      if (mb) mb.scrollTop = prevScroll;
+    }
+
     // Add Component button
     document.getElementById('btn-modal-add-component')?.addEventListener('click', () => {
+      saveFormDraft();
       saveBreakdownInputs();
       saveTierInputs();
       breakdown.push({ name: '', batch_qty: 1000, batch_cost: 0, unit_cost: 0 });
@@ -10658,6 +10722,7 @@ function openProductModal(prod = null) {
     // Delete Component button
     container.querySelectorAll('.btn-del-comp').forEach(btn => {
       btn.addEventListener('click', () => {
+        saveFormDraft();
         saveBreakdownInputs();
         saveTierInputs();
         const idx = parseInt(btn.getAttribute('data-idx'), 10);
@@ -10668,6 +10733,7 @@ function openProductModal(prod = null) {
 
     // Add Pricing Tier button
     document.getElementById('btn-add-pricing-tier')?.addEventListener('click', () => {
+      saveFormDraft();
       saveBreakdownInputs();
       saveTierInputs();
       pricingTiers.push({ min_qty: 2, unit_price: 0 });
@@ -10677,6 +10743,7 @@ function openProductModal(prod = null) {
     // Delete Pricing Tier button
     container.querySelectorAll('.btn-del-tier').forEach(btn => {
       btn.addEventListener('click', () => {
+        saveFormDraft();
         saveBreakdownInputs();
         saveTierInputs();
         const idx = parseInt(btn.getAttribute('data-idx'), 10);
@@ -11609,24 +11676,50 @@ function openPromotionModal(promo = null) {
   const isEdit = !!promo;
   const regularProducts = store.products.filter(p => !store.isBundleProduct(p.id));
 
+  const existingRecipe = Array.isArray(promo?.bundle_recipe) ? promo.bundle_recipe : [];
+  let promoMainItems = existingRecipe.filter(r => !r.is_free_gift).map(r => ({
+    product_id: r.product_id,
+    quantity: Number(r.quantity) || 1
+  }));
+  let promoGiftItems = existingRecipe.filter(r => r.is_free_gift).map(r => ({
+    product_id: r.product_id,
+    quantity: Number(r.quantity) || 1
+  }));
+
+  function buildPromoBundleRow(item) {
+    return `
+      <div class="promo-brec-row" style="display:flex;gap:8px;align-items:center;">
+        <select class="form-select promo-brec-prod-select" style="flex:1;height:30px;font-size:0.82rem;padding:2px 8px;">
+          ${regularProducts.length === 0
+            ? '<option value="">No physical items available</option>'
+            : regularProducts.map(p => `<option value="${p.id}" ${p.id === item.product_id ? 'selected' : ''}>${p.name} (Stock: ${p.stock || 0} | RM ${Number(p.selling_price || 0).toFixed(2)})</option>`).join('')
+          }
+        </select>
+        <span style="font-size:0.75rem;color:var(--text-muted);font-weight:600;">Qty</span>
+        <input type="number" class="form-input promo-brec-qty-input number-input" min="1" step="1" value="${item.quantity || 1}" style="width:65px;height:30px;font-size:0.82rem;padding:2px 6px;">
+        <button type="button" class="btn btn-sm btn-secondary promo-brec-del-btn" style="color:var(--text-muted);height:30px;padding:2px 6px;" title="Remove">${renderIcon('trash', 13)}</button>
+      </div>
+    `;
+  }
+
   container.innerHTML = `
     <div class="modal-overlay">
-      <div class="modal-card" style="max-width:540px;">
+      <div class="modal-card" style="max-width:580px;width:95%;max-height:88vh;display:flex;flex-direction:column;">
         <div class="modal-header">
           <div class="modal-title">${isEdit ? 'Edit Promotion' : 'Create Promotion'}</div>
           <button type="button" class="btn btn-sm btn-secondary" id="modal-close-btn">${renderIcon('x', 16)}</button>
         </div>
-        <div class="modal-body">
+        <div class="modal-body" style="overflow-y:auto;">
           <div class="form-group">
             <label class="form-label">Promotion Name</label>
-            <input type="text" id="promo-name-input" class="form-input" value="${promo?.name || ''}" placeholder="e.g. Spend RM200 Get Free Acrylic Keychain / Muki Bundle">
+            <input type="text" id="promo-name-input" class="form-input" value="${(promo?.name || '').replace(/"/g, '&quot;')}" placeholder="e.g. Christmas Bundle 1 / Muki Bundle">
           </div>
 
           <div class="grid-2">
             <div class="form-group">
               <label class="form-label">Promotion Type</label>
               <select id="promo-type-select" class="form-select">
-                <option value="bundle_price" ${promo?.type === 'bundle_price' ? 'selected' : ''}>Fixed Bundle Price</option>
+                <option value="bundle_price" ${(!promo || promo?.type === 'bundle_price') ? 'selected' : ''}>Fixed Bundle Price</option>
                 <option value="spend_threshold_gift" ${promo?.type === 'spend_threshold_gift' ? 'selected' : ''}>Spend Min RM X Get Free Gift</option>
                 <option value="spend_threshold_discount" ${promo?.type === 'spend_threshold_discount' ? 'selected' : ''}>Spend Min RM X Get Discount</option>
                 <option value="fixed_discount" ${promo?.type === 'fixed_discount' ? 'selected' : ''}>Order Fixed Discount</option>
@@ -11638,6 +11731,38 @@ function openPromotionModal(promo = null) {
             <div class="form-group" id="promo-val-group">
               <label class="form-label" id="promo-val-label">Price / Discount Value</label>
               <input type="number" step="0.50" id="promo-val-input" class="form-input number-input" value="${promo ? (promo.price || promo.value || 0) : 40.00}">
+            </div>
+          </div>
+
+          <!-- Bundle Items & Free Gifts Picker (for Fixed Bundle Price) -->
+          <div id="promo-bundle-recipe-group" style="display:none;background:var(--bg-secondary);border:1px solid var(--border-light);border-left:4px solid var(--color-brown);border-radius:var(--radius-md);padding:12px;margin-bottom:14px;">
+            <div style="font-size:0.8rem;font-weight:700;text-transform:uppercase;color:var(--color-brown);margin-bottom:4px;">
+              Bundle Items &amp; Free Gifts
+            </div>
+            <div style="font-size:0.74rem;color:var(--text-muted);margin-bottom:10px;">
+              Choose which products and free gifts belong in this bundle.
+            </div>
+
+            <div style="background:#ffffff;border:1px solid var(--border-light);border-radius:var(--radius-sm);padding:10px;margin-bottom:10px;">
+              <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+                <span style="font-size:0.74rem;font-weight:700;color:var(--color-brown-dark);text-transform:uppercase;">1. Included Bundle Items</span>
+                <button type="button" class="btn btn-sm btn-secondary" id="btn-promo-add-main" style="font-size:0.72rem;padding:2px 8px;">
+                  ${renderIcon('plus', 12)}
+                  <span>+ Add Item</span>
+                </button>
+              </div>
+              <div id="promo-bundle-main-list" style="display:flex;flex-direction:column;gap:6px;"></div>
+            </div>
+
+            <div style="background:#ffffff;border:1px solid var(--border-light);border-radius:var(--radius-sm);padding:10px;">
+              <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+                <span style="font-size:0.74rem;font-weight:700;color:var(--color-brown);text-transform:uppercase;">2. Free Gifts Included</span>
+                <button type="button" class="btn btn-sm btn-secondary" id="btn-promo-add-gift" style="font-size:0.72rem;padding:2px 8px;">
+                  ${renderIcon('plus', 12)}
+                  <span>+ Add Free Gift</span>
+                </button>
+              </div>
+              <div id="promo-bundle-gift-list" style="display:flex;flex-direction:column;gap:6px;"></div>
             </div>
           </div>
 
@@ -11694,7 +11819,7 @@ function openPromotionModal(promo = null) {
 
           <div class="form-group">
             <label class="form-label">Description</label>
-            <input type="text" id="promo-desc-input" class="form-input" value="${promo?.description || ''}" placeholder="e.g. Spend RM200 and receive a free Muki Acrylic Keychain!">
+            <input type="text" id="promo-desc-input" class="form-input" value="${(promo?.description || '').replace(/"/g, '&quot;')}" placeholder="e.g. Spend RM200 and receive a free Muki Acrylic Keychain!">
           </div>
         </div>
         <div class="modal-footer" style="display:flex;justify-content:space-between;align-items:center;">
@@ -11732,38 +11857,101 @@ function openPromotionModal(promo = null) {
   const typeSelect = document.getElementById('promo-type-select');
   const valGroup = document.getElementById('promo-val-group');
   const valLabel = document.getElementById('promo-val-label');
+  const bundleRecipeGroup = document.getElementById('promo-bundle-recipe-group');
   const thresholdGroup = document.getElementById('promo-threshold-group');
   const discountTypeGroup = document.getElementById('promo-discount-type-group');
   const giftGroup = document.getElementById('promo-gift-group');
+  const mainListEl = document.getElementById('promo-bundle-main-list');
+  const giftListEl = document.getElementById('promo-bundle-gift-list');
+
+  function syncPromoBundleFromDom() {
+    if (mainListEl) {
+      promoMainItems = Array.from(mainListEl.querySelectorAll('.promo-brec-row')).map(row => ({
+        product_id: row.querySelector('.promo-brec-prod-select')?.value || '',
+        quantity: Math.max(1, parseInt(row.querySelector('.promo-brec-qty-input')?.value, 10) || 1)
+      })).filter(x => x.product_id);
+    }
+    if (giftListEl) {
+      promoGiftItems = Array.from(giftListEl.querySelectorAll('.promo-brec-row')).map(row => ({
+        product_id: row.querySelector('.promo-brec-prod-select')?.value || '',
+        quantity: Math.max(1, parseInt(row.querySelector('.promo-brec-qty-input')?.value, 10) || 1)
+      })).filter(x => x.product_id);
+    }
+  }
+
+  function renderPromoBundleLists() {
+    if (mainListEl) {
+      mainListEl.innerHTML = promoMainItems.length === 0
+        ? '<div style="font-size:0.74rem;color:var(--text-muted);font-style:italic;">No items added yet. Click "+ Add Item" to choose products.</div>'
+        : promoMainItems.map(buildPromoBundleRow).join('');
+    }
+    if (giftListEl) {
+      giftListEl.innerHTML = promoGiftItems.length === 0
+        ? '<div style="font-size:0.74rem;color:var(--text-muted);font-style:italic;">No free gifts added (optional).</div>'
+        : promoGiftItems.map(buildPromoBundleRow).join('');
+    }
+  }
+
+  renderPromoBundleLists();
+
+  document.getElementById('btn-promo-add-main')?.addEventListener('click', () => {
+    if (regularProducts.length === 0) return;
+    syncPromoBundleFromDom();
+    promoMainItems.push({ product_id: regularProducts[0].id, quantity: 1 });
+    renderPromoBundleLists();
+  });
+
+  document.getElementById('btn-promo-add-gift')?.addEventListener('click', () => {
+    if (regularProducts.length === 0) return;
+    syncPromoBundleFromDom();
+    promoGiftItems.push({ product_id: regularProducts[0].id, quantity: 1 });
+    renderPromoBundleLists();
+  });
+
+  if (bundleRecipeGroup) {
+    bundleRecipeGroup.addEventListener('click', (e) => {
+      const delBtn = e.target.closest('.promo-brec-del-btn');
+      if (delBtn) {
+        delBtn.closest('.promo-brec-row')?.remove();
+        syncPromoBundleFromDom();
+        renderPromoBundleLists();
+      }
+    });
+  }
 
   function updatePromoFields() {
     const t = typeSelect.value;
     if (t === 'bundle_price') {
       valGroup.style.display = 'block';
       valLabel.textContent = 'Special Bundle Price (RM)';
+      bundleRecipeGroup.style.display = 'block';
       thresholdGroup.style.display = 'none';
       discountTypeGroup.style.display = 'none';
       giftGroup.style.display = 'none';
     } else if (t === 'spend_threshold_gift') {
       valGroup.style.display = 'none';
+      bundleRecipeGroup.style.display = 'none';
       thresholdGroup.style.display = 'block';
       discountTypeGroup.style.display = 'none';
       giftGroup.style.display = 'block';
     } else if (t === 'spend_threshold_discount') {
       valGroup.style.display = 'block';
       valLabel.textContent = 'Discount Amount (RM or %)';
+      bundleRecipeGroup.style.display = 'none';
       thresholdGroup.style.display = 'block';
       discountTypeGroup.style.display = 'block';
       giftGroup.style.display = 'none';
     } else if (t === 'fixed_discount') {
       valGroup.style.display = 'block';
       valLabel.textContent = 'Fixed Discount (-RM)';
+      bundleRecipeGroup.style.display = 'none';
       thresholdGroup.style.display = 'none';
       discountTypeGroup.style.display = 'none';
       giftGroup.style.display = 'none';
     } else if (t === 'percent_discount') {
       valGroup.style.display = 'block';
       valLabel.textContent = 'Percentage Off (-%)';
+      bundleRecipeGroup.style.display = 'none';
       thresholdGroup.style.display = 'none';
       discountTypeGroup.style.display = 'none';
       giftGroup.style.display = 'none';
@@ -11790,6 +11978,15 @@ function openPromotionModal(promo = null) {
     const endDate = document.getElementById('promo-end-input').value;
     const desc = document.getElementById('promo-desc-input').value.trim();
 
+    let finalBundleRecipe = [];
+    if (type === 'bundle_price') {
+      syncPromoBundleFromDom();
+      finalBundleRecipe = [
+        ...promoMainItems.map(i => ({ product_id: i.product_id, quantity: i.quantity, is_free_gift: false })),
+        ...promoGiftItems.map(i => ({ product_id: i.product_id, quantity: i.quantity, is_free_gift: true }))
+      ];
+    }
+
     await savePromotion({
       id: promo?.id,
       name,
@@ -11804,12 +12001,22 @@ function openPromotionModal(promo = null) {
       start_date: startDate,
       end_date: endDate,
       is_active: promo ? promo.is_active : true,
-      bundle_recipe: promo?.bundle_recipe || [],
-      linked_product_id: promo?.linked_product_id || '' 
+      bundle_recipe: finalBundleRecipe,
+      linked_product_id: promo?.linked_product_id || ''
     });
+
+    // If linked to a Product & Cost bundle, sync recipe back to Product & Cost too
+    if (type === 'bundle_price' && promo?.linked_product_id) {
+      await saveRecipe(promo.linked_product_id, finalBundleRecipe.map(r => ({
+        component_product_id: r.product_id,
+        quantity: r.quantity,
+        is_free_gift: r.is_free_gift
+      })));
+    }
 
     showToast('Promotion saved!', 'success');
     closeModal();
+    renderApp();
   });
 }
 
