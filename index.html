@@ -3420,6 +3420,7 @@ async function updateKolPrGiftExpense(expenseId, { items = [], packagingItems = 
 
 
 
+
 /**
  * Checks if a promotion is currently valid based on active status and dates
  */
@@ -3617,7 +3618,75 @@ async function togglePromotionActive(promoId) {
   if (!promo) return;
   promo.is_active = !promo.is_active;
   await db.putItem('promotions', promo);
+  if (promo.linked_product_id) {
+    const linkedProd = await db.getById('products', promo.linked_product_id);
+    if (linkedProd) {
+      linkedProd.is_active = promo.is_active;
+      linkedProd.updated_at = new Date().toISOString();
+      await db.putItem('products', linkedProd);
+    }
+  }
   await store.refreshAll();
+}
+
+/**
+ * Sync a Fixed Bundle Price promotion into Products & Cost + Sales/POS
+ */
+async function syncPromotionToBundleProduct(promo) {
+  if (!promo || promo.type !== 'bundle_price' || !Array.isArray(promo.bundle_recipe) || promo.bundle_recipe.length === 0) {
+    return null;
+  }
+
+  let targetProd = promo.linked_product_id ? await db.getById('products', promo.linked_product_id) : null;
+  if (!targetProd) {
+    targetProd = (store.products || []).find(p => p.is_bundle && p.name.trim().toLowerCase() === promo.name.trim().toLowerCase()) || null;
+  }
+
+  const now = new Date().toISOString();
+  const prodId = targetProd ? targetProd.id : ('prod_bundle_' + promo.id);
+  const cats = store.getCategories ? store.getCategories() : ['Bundles'];
+  const defaultBundleCat = cats.find(c => c.toLowerCase().includes('bundle')) || cats[0] || 'Bundles';
+
+  const productRecord = {
+    ...(targetProd || {}),
+    id: prodId,
+    name: promo.name.trim(),
+    date: targetProd?.date || now.split('T')[0],
+    category: targetProd?.category || defaultBundleCat,
+    selling_price: Number(promo.price) || 0,
+    cost: Number(targetProd?.cost) || 0,
+    stock: 0,
+    sort_order: (targetProd && typeof targetProd.sort_order === 'number') ? targetProd.sort_order : ((store.products || []).length + 1),
+    is_bundle: true,
+    is_active: promo.is_active !== false,
+    description: promo.description || '',
+    needs_config: false,
+    pricing_tiers: targetProd?.pricing_tiers || [],
+    cost_breakdown: targetProd?.cost_breakdown || [],
+    created_at: targetProd?.created_at || now,
+    updated_at: now
+  };
+
+  await db.putItem('products', productRecord);
+
+  const mappedRecipes = promo.bundle_recipe.map(r => ({
+    component_product_id: r.product_id,
+    quantity: Number(r.quantity) || 1,
+    is_free_gift: Boolean(r.is_free_gift)
+  }));
+  await saveRecipe(prodId, mappedRecipes);
+
+  // Recompute bundle cost from component recipes
+  productRecord.cost = store.getComputedCost(prodId);
+  await db.putItem('products', productRecord);
+
+  if (promo.linked_product_id !== prodId) {
+    promo.linked_product_id = prodId;
+    await db.putItem('promotions', promo);
+  }
+
+  await store.refreshAll();
+  return productRecord;
 }
 
 
@@ -8729,7 +8798,11 @@ function attachEventListeners() {
         const recs = store.getProductRecipes(bp.id);
         await syncBundleToPromotion(bp, recs);
       }
-      showToast(`Synced ${bundleProds.length} bundle(s) from Product & Cost!`, 'success');
+      const bundlePromos = (store.promotions || []).filter(pr => pr.type === 'bundle_price' && Array.isArray(pr.bundle_recipe) && pr.bundle_recipe.length > 0 && !pr.linked_product_id);
+      for (const pr of bundlePromos) {
+        await syncPromotionToBundleProduct(pr);
+      }
+      showToast(`Synced ${bundleProds.length + bundlePromos.length} bundle(s) between Product & Cost, Sales POS, and Promotions!`, 'success');
       renderApp();
     });
   }
@@ -11987,7 +12060,7 @@ function openPromotionModal(promo = null) {
       ];
     }
 
-    await savePromotion({
+    const savedPromo = await savePromotion({
       id: promo?.id,
       name,
       description: desc,
@@ -12005,13 +12078,9 @@ function openPromotionModal(promo = null) {
       linked_product_id: promo?.linked_product_id || ''
     });
 
-    // If linked to a Product & Cost bundle, sync recipe back to Product & Cost too
-    if (type === 'bundle_price' && promo?.linked_product_id) {
-      await saveRecipe(promo.linked_product_id, finalBundleRecipe.map(r => ({
-        component_product_id: r.product_id,
-        quantity: r.quantity,
-        is_free_gift: r.is_free_gift
-      })));
+    // Automatically sync Fixed Bundle Price promotion into Product & Cost + Sales POS
+    if (type === 'bundle_price' && finalBundleRecipe.length > 0) {
+      await syncPromotionToBundleProduct(savedPromo);
     }
 
     showToast('Promotion saved!', 'success');
