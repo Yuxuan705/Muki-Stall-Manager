@@ -2008,6 +2008,7 @@ const db = {
   addItem,
   deleteItem,
   clearStore,
+  replaceStore,
   bulkPut,
   runTransaction
 };
@@ -4201,7 +4202,12 @@ async function restoreFromBackup(backupData, mode = 'replace') {
     if (!items || !Array.isArray(items)) continue;
 
     if (mode === 'replace') {
-      await db.replaceStore(name, items);
+      if (typeof db.replaceStore === 'function') {
+        await db.replaceStore(name, items);
+      } else {
+        await db.clearStore(name);
+        await db.bulkPut(name, items);
+      }
     } else {
       await db.bulkPut(name, items);
     }
